@@ -3,7 +3,7 @@ import type { PDFDocumentProxy, PageViewport } from 'pdfjs-dist';
 import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
 import * as ops from './core/pdf-ops';
-import { extractPageTexts, searchTexts, textsToTxt } from './core/text';
+import { extractPageTexts, searchTexts, textsToTxt, inspectDocument, compareTexts, diffReport } from './core/text';
 import { t, applyI18n, getLang, setLang } from './ui/i18n';
 import { rasterizeText, rasterizeWatermark, imageFileToPng, canvasToBytes } from './ui/raster';
 import { $, toast, busy, askText, download, readFile, formatBytes, errorMessage, svgEl } from './ui/dom';
@@ -21,7 +21,8 @@ const loadPdf = (bytes: Uint8Array) =>
   }).promise;
 
 type Mode = 'read' | 'comment' | 'organize' | 'tools';
-type Tool = 'none' | 'highlight' | 'rect' | 'ink' | 'text' | 'note' | 'stamp' | 'whiteout' | 'image' | 'eraser';
+type Tool = 'none' | 'highlight' | 'rect' | 'ink' | 'text' | 'note' | 'stamp' | 'whiteout' | 'redact' | 'image' | 'eraser';
+type NavTab = 'thumbs' | 'bookmarks' | 'attachments';
 type Annot = ops.Annotation & { id: string };
 type OrgItem = { key: number } & ops.PagePlanItem;
 
@@ -55,6 +56,9 @@ const state = {
   renderGen: 0,
   docGen: 0,
   pendingImage: null as { png: Uint8Array; width: number; height: number; url: string } | null,
+  nav: 'thumbs' as NavTab,
+  bookmarks: [] as ops.Bookmark[],
+  speaking: false,
 };
 
 let nextId = 1;
@@ -66,6 +70,7 @@ const imageUrls = new Map<string, string>();
 
 async function openNew(bytes: Uint8Array, name: string) {
   const pdf = await loadPdf(bytes);
+  if (state.speaking) stopSpeaking();
   state.history = [];
   state.future = [];
   state.annots = [];
@@ -87,6 +92,8 @@ async function showDocument(bytes: Uint8Array, pdf?: PDFDocumentProxy, keepScrol
   setMode(state.mode, true);
   await renderViewer(keepScroll);
   renderThumbs();
+  void renderBookmarks();
+  void renderAttachments();
   buildPlan();
   if (state.mode === 'organize') renderOrganizer();
   void fillMetadata();
@@ -149,11 +156,35 @@ async function toCoreAnnots(annots: Annot[]): Promise<ops.Annotation[]> {
   return out;
 }
 
-/** Current bytes with pending annotations burned in. */
+/** Current bytes with pending annotations burned in; redacted pages are rasterized so their content is gone. */
 async function flattenedBytes(): Promise<Uint8Array> {
   if (!state.bytes) throw new Error('No document');
   if (state.annots.length === 0) return state.bytes;
-  return ops.applyAnnotations(state.bytes, await toCoreAnnots(state.annots));
+  const out = await ops.applyAnnotations(state.bytes, await toCoreAnnots(state.annots));
+  const redacted = [...new Set(state.annots.filter((a) => a.type === 'redact').map((a) => a.page))];
+  if (!redacted.length) return out;
+  const images = new Map<number, Uint8Array>();
+  const doc = await loadPdf(out);
+  try {
+    for (const i of redacted) images.set(i, await renderPageImage(doc, i, 2));
+  } finally {
+    await doc.destroy();
+  }
+  toast(t('redacted', { n: redacted.length }));
+  return ops.replacePagesWithImages(out, images);
+}
+
+async function renderPageImage(doc: PDFDocumentProxy, idx: number, scale: number, type: 'image/png' | 'image/jpeg' = 'image/png') {
+  const page = await doc.getPage(idx + 1);
+  const viewport = page.getViewport({ scale });
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.ceil(viewport.width);
+  canvas.height = Math.ceil(viewport.height);
+  const ctx = canvas.getContext('2d')!;
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  await page.render({ canvasContext: ctx, viewport }).promise;
+  return canvasToBytes(canvas, type, 0.92);
 }
 
 /** Run a document-changing operation on the (flattened) document and record it in history. */
@@ -370,6 +401,9 @@ function annotNode(a: Annot, vp: PageViewport): SVGElement {
     case 'whiteout':
       g.append(svgEl('rect', { ...viewRect(vp, a.rect), fill: '#fff', stroke: '#9e9e9e', 'stroke-dasharray': '4 3' }));
       break;
+    case 'redact':
+      g.append(svgEl('rect', { ...viewRect(vp, a.rect), fill: '#000', stroke: '#e53935', 'stroke-dasharray': '4 3' }));
+      break;
     case 'ink': {
       const pts = a.points.map(([x, y]) => vp.convertToViewportPoint(x, y).join(',')).join(' ');
       g.append(svgEl('polyline', { points: pts, fill: 'none', stroke: a.color, 'stroke-width': (a.width ?? 2) * s, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }));
@@ -531,6 +565,7 @@ async function onPointerDown(e: PointerEvent, page: number) {
     if (tool === 'highlight') addAnnot({ type: 'highlight', page, rect, color });
     else if (tool === 'rect') addAnnot({ type: 'rect', page, rect, color, width: size });
     else if (tool === 'whiteout') addAnnot({ type: 'whiteout', page, rect });
+    else if (tool === 'redact') addAnnot({ type: 'redact', page, rect });
   };
   pv.svg.addEventListener('pointermove', move);
   pv.svg.addEventListener('pointerup', up);
@@ -584,6 +619,216 @@ function renderThumbs() {
     el.addEventListener('click', () => scrollToPage(i));
     box.append(el);
     io.observe(el);
+  }
+}
+
+// ---------------------------------------------------------------- navigation: bookmarks & attachments
+
+function setNav(tab: NavTab) {
+  state.nav = tab;
+  document.querySelectorAll<HTMLElement>('.nav-tab').forEach((b) => b.classList.toggle('active', b.dataset.nav === tab));
+  for (const id of ['thumbs', 'bookmarks', 'attachments'] as const) $(`nav-${id}`).classList.toggle('hidden', id !== tab);
+}
+
+type OutlineNode = { title: string; dest: string | unknown[] | null; items: OutlineNode[] };
+
+async function readBookmarks(pdf: PDFDocumentProxy): Promise<ops.Bookmark[]> {
+  const convert = async (items: OutlineNode[]): Promise<ops.Bookmark[]> => {
+    const out: ops.Bookmark[] = [];
+    for (const it of items) {
+      let page = 0;
+      try {
+        const dest = typeof it.dest === 'string' ? await pdf.getDestination(it.dest) : it.dest;
+        const target = dest?.[0];
+        if (typeof target === 'number') page = target;
+        else if (target) page = await pdf.getPageIndex(target as Parameters<PDFDocumentProxy['getPageIndex']>[0]);
+      } catch {
+        /* unresolved destinations fall back to the first page */
+      }
+      out.push({ title: it.title, page, children: await convert(it.items) });
+    }
+    return out;
+  };
+  return convert(((await pdf.getOutline()) ?? []) as OutlineNode[]);
+}
+
+async function renderBookmarks() {
+  const pdf = state.pdf;
+  if (!pdf) return;
+  const gen = state.docGen;
+  const list = await readBookmarks(pdf);
+  if (gen !== state.docGen) return;
+  state.bookmarks = list;
+  const box = $('bookmarks');
+  box.replaceChildren();
+  if (!list.length) box.innerHTML = `<p class="hint">${t('noBookmarks')}</p>`;
+  const add = (items: ops.Bookmark[], depth: number) => {
+    items.forEach((b, i) => {
+      const row = document.createElement('div');
+      row.className = 'nav-item';
+      row.style.paddingLeft = `${depth * 14}px`;
+      const go = document.createElement('button');
+      go.className = 'nav-link';
+      go.textContent = b.title;
+      go.title = `p.${b.page + 1}`;
+      go.addEventListener('click', () => scrollToPage(b.page));
+      const page = document.createElement('span');
+      page.className = 'muted';
+      page.textContent = String(b.page + 1);
+      const del = document.createElement('button');
+      del.className = 'btn icon small';
+      del.title = t('remove');
+      del.textContent = '×';
+      del.addEventListener('click', () => {
+        items.splice(i, 1);
+        const next = state.bookmarks;
+        void runOp((bytes) => ops.setBookmarks(bytes, next));
+      });
+      row.append(go, page, del);
+      box.append(row);
+      add(b.children ?? [], depth + 1);
+    });
+  };
+  add(list, 0);
+}
+
+async function renderAttachments() {
+  const pdf = state.pdf;
+  if (!pdf) return;
+  const gen = state.docGen;
+  const files = Object.values(((await pdf.getAttachments()) ?? {}) as Record<string, { filename: string; content: Uint8Array }>);
+  if (gen !== state.docGen) return;
+  const box = $('attachments');
+  box.replaceChildren();
+  if (!files.length) box.innerHTML = `<p class="hint">${t('noAttachments')}</p>`;
+  for (const f of files) {
+    const row = document.createElement('div');
+    row.className = 'nav-item';
+    const name = document.createElement('span');
+    name.className = 'nav-link';
+    name.textContent = f.filename;
+    const size = document.createElement('span');
+    size.className = 'muted';
+    size.textContent = formatBytes(f.content.length);
+    const dl = document.createElement('button');
+    dl.className = 'btn icon small';
+    dl.title = t('download');
+    dl.textContent = '↓';
+    dl.addEventListener('click', () => download(f.content, f.filename, 'application/octet-stream'));
+    row.append(name, size, dl);
+    box.append(row);
+  }
+}
+
+// ---------------------------------------------------------------- read aloud & theme
+
+function stopSpeaking() {
+  state.speaking = false;
+  speechSynthesis.cancel();
+  $('btn-read-aloud').classList.remove('active');
+}
+
+async function toggleReadAloud() {
+  if (!('speechSynthesis' in window)) return toast(t('ttsUnsupported'), 'error');
+  if (state.speaking) return stopSpeaking();
+  const texts = await getTexts();
+  state.speaking = true;
+  $('btn-read-aloud').classList.add('active');
+  const speak = (p: number) => {
+    if (!state.speaking) return;
+    if (p >= texts.length) return stopSpeaking();
+    const text = texts[p].trim();
+    if (!text) return speak(p + 1);
+    scrollToPage(p);
+    const u = new SpeechSynthesisUtterance(text);
+    u.lang = /[\uac00-\ud7a3]/.test(text) ? 'ko-KR' : 'en-US';
+    u.onend = () => speak(p + 1);
+    u.onerror = () => stopSpeaking();
+    speechSynthesis.speak(u);
+  };
+  speak(state.currentPage);
+}
+
+function applyTheme(value: string) {
+  const [mode, accent] = value.split('-');
+  document.documentElement.dataset.theme = mode;
+  document.documentElement.dataset.accent = accent;
+  localStorage.setItem('vpdf.theme', value);
+  $<HTMLSelectElement>('theme-select').value = value;
+}
+
+// ---------------------------------------------------------------- reports
+
+function pageChips(label: string, pages: number[]): HTMLElement {
+  const row = document.createElement('div');
+  row.className = 'report-row';
+  const b = document.createElement('b');
+  b.textContent = label;
+  row.append(b);
+  if (!pages.length) row.append(` ${t('none')}`);
+  for (const p of pages.slice(0, 60)) {
+    const chip = document.createElement('button');
+    chip.className = 'chip';
+    chip.textContent = String(p + 1);
+    chip.addEventListener('click', () => scrollToPage(p));
+    row.append(chip);
+  }
+  if (pages.length > 60) row.append(' …');
+  return row;
+}
+
+async function runInspect() {
+  try {
+    const r = await busy(async () => inspectDocument(state.pdf!, await getTexts()));
+    const box = $('inspect-result');
+    box.replaceChildren();
+    const words = document.createElement('div');
+    words.className = 'report-row';
+    words.textContent = t('inspWords', { words: r.words, chars: r.characters });
+    box.append(
+      words,
+      pageChips(t('inspNoText'), r.noTextPages),
+      pageChips(t('inspSize'), r.differentSizePages),
+      pageChips(t('inspAnnots'), r.annotatedPages),
+      pageChips(t('inspRotated'), r.rotatedPages),
+    );
+  } catch (e) {
+    toast(errorMessage(e), 'error');
+  }
+}
+
+async function runCompare(file: File) {
+  try {
+    const { diffs, report } = await busy(async () => {
+      const other = await loadPdf(await readFile(file));
+      try {
+        const diffs = compareTexts(await getTexts(), await extractPageTexts(other));
+        return { diffs, report: diffReport(diffs, state.fileName, file.name) };
+      } finally {
+        await other.destroy();
+      }
+    });
+    const box = $('compare-result');
+    box.replaceChildren();
+    const summary = document.createElement('div');
+    summary.className = 'report-row';
+    summary.textContent = diffs.length ? t('compareChanged', { n: diffs.length }) : t('compareSame');
+    box.append(summary);
+    if (!diffs.length) return;
+    box.append(pageChips(file.name, diffs.map((d) => d.page).filter((p) => p < state.pdf!.numPages)));
+    const pre = document.createElement('pre');
+    pre.className = 'diff';
+    for (const d of diffs.slice(0, 20)) {
+      for (const l of d.removed) pre.append(Object.assign(document.createElement('div'), { className: 'del', textContent: `${d.page + 1}  - ${l}` }));
+      for (const l of d.added) pre.append(Object.assign(document.createElement('div'), { className: 'ins', textContent: `${d.page + 1}  + ${l}` }));
+    }
+    const dl = document.createElement('button');
+    dl.className = 'btn block';
+    dl.textContent = t('downloadReport');
+    dl.addEventListener('click', () => download(report, `${stem()}-compare.txt`, 'text/plain;charset=utf-8'));
+    box.append(pre, dl);
+  } catch (e) {
+    toast(errorMessage(e), 'error');
   }
 }
 
@@ -722,17 +967,8 @@ async function exportImages(type: 'png' | 'jpg') {
     const doc = await loadPdf(bytes);
     try {
       for (const i of indices) {
-        const page = await doc.getPage(i + 1);
-        const viewport = page.getViewport({ scale: 2 });
-        const canvas = document.createElement('canvas');
-        canvas.width = Math.ceil(viewport.width);
-        canvas.height = Math.ceil(viewport.height);
-        const ctx = canvas.getContext('2d')!;
-        ctx.fillStyle = '#fff';
-        ctx.fillRect(0, 0, canvas.width, canvas.height);
-        await page.render({ canvasContext: ctx, viewport }).promise;
-        const out = await canvasToBytes(canvas, type === 'png' ? 'image/png' : 'image/jpeg', 0.92);
-        download(out, `${stem()}-p${i + 1}.${type}`, type === 'png' ? 'image/png' : 'image/jpeg');
+        const mime = type === 'png' ? 'image/png' : 'image/jpeg';
+        download(await renderPageImage(doc, i, 2, mime), `${stem()}-p${i + 1}.${type}`, mime);
       }
     } finally {
       await doc.destroy();
@@ -897,6 +1133,8 @@ function wire() {
     setLang(getLang() === 'ko' ? 'en' : 'ko');
     updateChrome();
     if (state.mode === 'organize') renderOrganizer();
+    void renderBookmarks();
+    void renderAttachments();
   });
 
   document.querySelectorAll<HTMLElement>('.mode').forEach((b) => b.addEventListener('click', () => setMode(b.dataset.mode as Mode)));
@@ -986,6 +1224,60 @@ function wire() {
     if (after) toast(t('optimized', { before: formatBytes(before), after: formatBytes(after) }));
   });
 
+  document.querySelectorAll<HTMLElement>('.nav-tab').forEach((b) => b.addEventListener('click', () => setNav(b.dataset.nav as NavTab)));
+  $('bm-add').addEventListener('click', async () => {
+    const page = state.currentPage;
+    const title = await askText(t('askBookmark'), `Page ${page + 1}`);
+    if (!title) return;
+    const next = [...state.bookmarks, { title, page }];
+    void runOp((b) => ops.setBookmarks(b, next));
+  });
+  const attachInput = $<HTMLInputElement>('file-attach');
+  $('att-add').addEventListener('click', () => attachInput.click());
+  attachInput.addEventListener('change', async () => {
+    const files = [...(attachInput.files ?? [])];
+    attachInput.value = '';
+    if (!files.length) return;
+    const inputs = await Promise.all(files.map(async (f) => ({ name: f.name, bytes: await readFile(f), mimeType: f.type })));
+    void runOp((b) => ops.addAttachments(b, inputs));
+  });
+
+  $('btn-read-aloud').addEventListener('click', () => void toggleReadAloud());
+  $<HTMLSelectElement>('theme-select').addEventListener('change', (e) => applyTheme((e.target as HTMLSelectElement).value));
+
+  $('tool-header-footer').addEventListener('click', () => {
+    const v = (id: string) => $<HTMLInputElement>(id).value;
+    const range = v('hf-range').trim();
+    void runOp((b) =>
+      ops.addHeaderFooter(b, {
+        header: v('hf-header'),
+        footer: v('hf-footer'),
+        align: v('hf-align') as ops.Align,
+        pages: range ? ops.parsePageRange(range, state.pdf!.numPages) : undefined,
+        bates: { prefix: v('hf-prefix'), start: parseInt(v('hf-start'), 10) || 0 },
+      }),
+    );
+  });
+  $('tool-crop').addEventListener('click', () => {
+    const n = (id: string) => Math.max(0, Number($<HTMLInputElement>(id).value) || 0);
+    const margins = { top: n('crop-top'), right: n('crop-right'), bottom: n('crop-bottom'), left: n('crop-left') };
+    const range = $<HTMLInputElement>('crop-range').value;
+    void runOp((b) => ops.cropPages(b, rangeOrAll(range), margins));
+  });
+  const compareInput = $<HTMLInputElement>('file-compare');
+  $('tool-compare').addEventListener('click', () => compareInput.click());
+  compareInput.addEventListener('change', () => {
+    const f = compareInput.files?.[0];
+    compareInput.value = '';
+    if (f) void runCompare(f);
+  });
+  $('tool-inspect').addEventListener('click', () => void runInspect());
+  $('tool-sanitize').addEventListener('click', () => {
+    const c = (id: string) => $<HTMLInputElement>(id).checked;
+    const opts = { metadata: c('san-meta'), attachments: c('san-att'), javascript: c('san-js'), annotations: c('san-annots') };
+    void runOp((b) => ops.sanitize(b, opts), t('sanitized'));
+  });
+
   $('search-input').addEventListener('input', () => {
     clearTimeout(searchTimer);
     searchTimer = window.setTimeout(() => void runSearch(), 200);
@@ -1057,6 +1349,7 @@ function wire() {
 
 applyI18n();
 setLang(getLang());
+applyTheme(localStorage.getItem('vpdf.theme') || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark-purple' : 'light-purple'));
 wire();
 updateChrome();
 setMode('read', true);

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { PDFDocument, PDFName, PDFArray, PDFDict, StandardFonts } from 'pdf-lib';
+import { PDFDocument, PDFName, PDFArray, PDFDict, PDFString, StandardFonts } from 'pdf-lib';
 import * as pdfjs from 'pdfjs-dist/legacy/build/pdf.mjs';
 import {
   merge,
@@ -18,8 +18,14 @@ import {
   applyAnnotations,
   isWinAnsiEncodable,
   hexToRgb,
+  setBookmarks,
+  addAttachments,
+  cropPages,
+  addHeaderFooter,
+  replacePagesWithImages,
+  sanitize,
 } from '../../src/core/pdf-ops';
-import { extractPageTexts, searchTexts, textsToTxt } from '../../src/core/text';
+import { extractPageTexts, searchTexts, textsToTxt, inspectDocument, compareTexts, diffLines, diffReport } from '../../src/core/text';
 
 // 1x1 red PNG
 const PNG = Uint8Array.from(
@@ -186,6 +192,129 @@ describe('annotations', () => {
     await expect(
       applyAnnotations(src, [{ type: 'text', page: 0, x: 0, y: 0, text: '한글', size: 10, color: '#000000' }]),
     ).rejects.toThrow(/image fallback/);
+  });
+});
+
+const openJs = (b: Uint8Array) => pdfjs.getDocument({ data: b.slice() }).promise;
+
+describe('navigation: bookmarks and attachments', () => {
+  it('writes a nested outline that pdf.js resolves to pages', async () => {
+    const out = await setBookmarks(await makePdf(['1', '2', '3']), [
+      { title: '개요 Intro', page: 0, children: [{ title: 'Detail', page: 1 }] },
+      { title: 'End', page: 2 },
+    ]);
+    const js = await openJs(out);
+    const outline = (await js.getOutline())!;
+    expect(outline.map((o) => o.title)).toEqual(['개요 Intro', 'End']);
+    expect(outline[0].items[0].title).toBe('Detail');
+    expect(await js.getPageIndex((outline[1].dest as unknown[])[0] as never)).toBe(2);
+    await js.destroy();
+    const cleared = await openJs(await setBookmarks(out, []));
+    expect(await cleared.getOutline()).toBeNull();
+    await cleared.destroy();
+    await expect(setBookmarks(out, [{ title: 'x', page: 9 }])).rejects.toThrow(/page 10/);
+  });
+
+  it('embeds file attachments', async () => {
+    const out = await addAttachments(await makePdf(['a']), [{ name: 'notes.txt', bytes: new TextEncoder().encode('hi'), mimeType: 'text/plain' }]);
+    const js = await openJs(out);
+    const att = (await js.getAttachments()) as Record<string, { filename: string; content: Uint8Array }>;
+    const first = Object.values(att)[0];
+    expect(first.filename).toBe('notes.txt');
+    expect(new TextDecoder().decode(first.content)).toBe('hi');
+    await js.destroy();
+  });
+});
+
+describe('page tools: crop, header/footer, redaction, sanitize', () => {
+  it('crops pages by margins', async () => {
+    const out = await cropPages(await makePdf(['a', 'b']), [1], { top: 10, right: 20, bottom: 30, left: 40 });
+    const doc = await PDFDocument.load(out);
+    expect(doc.getPage(0).getCropBox()).toEqual({ x: 0, y: 0, width: 300, height: 400 });
+    expect(doc.getPage(1).getCropBox()).toEqual({ x: 40, y: 30, width: 240, height: 360 });
+    await expect(cropPages(out, [0], { top: 300, right: 0, bottom: 300, left: 0 })).rejects.toThrow(/larger/);
+  });
+
+  it('stamps header/footer with page, total, and Bates tokens on selected pages', async () => {
+    const out = await addHeaderFooter(await makePdf(['a', 'b', 'c']), {
+      header: 'ACME {date}',
+      footer: '{bates} - {n}/{total}',
+      pages: [1, 2],
+      bates: { prefix: 'ACME', digits: 4, start: 7 },
+      date: new Date(2026, 0, 5),
+    });
+    const t = await texts(out);
+    expect(t[0]).toBe('a');
+    expect(t[1]).toContain('ACME 2026-01-05');
+    expect(t[1]).toContain('ACME0007 - 2/3');
+    expect(t[2]).toContain('ACME0008 - 3/3');
+    await expect(addHeaderFooter(out, {})).rejects.toThrow(/empty/);
+    await expect(addHeaderFooter(out, { footer: '기밀' })).rejects.toThrow(/Latin/);
+  });
+
+  it('replaces redacted pages with images so their text is gone', async () => {
+    const src = await rotatePages(await makePdf(['secret', 'keep']), [0], 90);
+    const out = await replacePagesWithImages(src, new Map([[0, PNG]]));
+    expect(await texts(out)).toEqual(['', 'keep']);
+    const page = (await PDFDocument.load(out)).getPage(0);
+    expect(page.getRotation().angle).toBe(0);
+    expect(page.getSize()).toEqual({ width: 400, height: 300 });
+  });
+
+  it('sanitizes metadata, attachments, JavaScript, and annotations', async () => {
+    let b = await setMetadata(await makePdf(['s']), { title: 'Secret title', author: 'Kim' });
+    b = await addAttachments(b, [{ name: 'x.bin', bytes: new Uint8Array([1]) }]);
+    b = await applyAnnotations(b, [{ type: 'note', page: 0, x: 10, y: 10, text: 'n', color: '#ffcc00' }]);
+    const doc = await PDFDocument.load(b);
+    doc.catalog.set(PDFName.of('OpenAction'), doc.context.obj({ S: 'JavaScript', JS: PDFString.of('app.alert(1)') }));
+    b = await doc.save();
+
+    const keepAnnots = await sanitize(b, { metadata: true, attachments: true, javascript: true });
+    const meta = await getMetadata(keepAnnots);
+    expect(meta.title).toBeUndefined();
+    expect(meta.author).toBeUndefined();
+    const clean = await PDFDocument.load(keepAnnots);
+    expect(clean.catalog.get(PDFName.of('OpenAction'))).toBeUndefined();
+    const js = await openJs(keepAnnots);
+    expect(await js.getAttachments()).toBeNull();
+    expect((await (await js.getPage(1)).getAnnotations()).length).toBe(1);
+    await js.destroy();
+
+    const noAnnots = await openJs(await sanitize(b, { annotations: true }));
+    expect((await (await noAnnots.getPage(1)).getAnnotations()).length).toBe(0);
+    await noAnnots.destroy();
+  });
+});
+
+describe('inspect and compare', () => {
+  it('reports words, text-less, odd-size, annotated, and rotated pages', async () => {
+    let b = await merge([await makePdf(['one two three', 'four']), await makePdf(['wide'], [500, 300])]);
+    b = await organize(b, [{ kind: 'page', source: 0 }, { kind: 'blank' }, { kind: 'page', source: 1, rotate: 90 }, { kind: 'page', source: 2 }]);
+    b = await applyAnnotations(b, [{ type: 'note', page: 0, x: 10, y: 10, text: 'n', color: '#ffcc00' }]);
+    const js = await openJs(b);
+    const r = await inspectDocument(js);
+    await js.destroy();
+    expect(r).toEqual({
+      pages: 4,
+      words: 5,
+      characters: 19,
+      noTextPages: [1],
+      differentSizePages: [3],
+      annotatedPages: [0],
+      rotatedPages: [2],
+    });
+  });
+
+  it('diffs lines and pages', () => {
+    expect(diffLines(['a', 'b', 'c'], ['a', 'x', 'c', 'd'])).toEqual({ added: ['x', 'd'], removed: ['b'] });
+    const diffs = compareTexts(['same\ntext', 'old line'], ['same\ntext', 'new line', 'extra page']);
+    expect(diffs).toEqual([
+      { page: 1, added: ['new line'], removed: ['old line'] },
+      { page: 2, added: ['extra page'], removed: [] },
+    ]);
+    const report = diffReport(diffs, 'a.pdf', 'b.pdf');
+    expect(report).toContain('Changed pages: 2');
+    expect(report).toContain('===== Page 2 =====\n- old line\n+ new line');
   });
 });
 

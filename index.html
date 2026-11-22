@@ -49,6 +49,21 @@
         <input id="search-input" type="search" data-i18n-placeholder="searchPlaceholder" placeholder="Search" />
       </div>
       <div class="group">
+        <button id="btn-read-aloud" class="btn icon doc-only" data-i18n-title="readAloud">
+          <svg viewBox="0 0 24 24"><path d="M11 5 6 9H3v6h3l5 4zM15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13" /></svg>
+        </button>
+        <select id="theme-select" class="theme-select" data-i18n-title="theme">
+          <option value="light-purple">☀ Purple</option>
+          <option value="light-blue">☀ Blue</option>
+          <option value="light-green">☀ Green</option>
+          <option value="light-orange">☀ Orange</option>
+          <option value="light-red">☀ Red</option>
+          <option value="dark-purple">☾ Purple</option>
+          <option value="dark-blue">☾ Blue</option>
+          <option value="dark-green">☾ Green</option>
+          <option value="dark-orange">☾ Orange</option>
+          <option value="dark-red">☾ Red</option>
+        </select>
         <button id="btn-lang" class="btn">EN</button>
       </div>
     </header>
@@ -75,8 +90,20 @@
 
       <aside class="sidebar doc-only" id="sidebar">
         <section id="panel-thumbs" class="panel">
-          <h3 data-i18n="pages">Pages</h3>
-          <div id="thumbs" class="thumbs"></div>
+          <div class="nav-tabs" role="tablist">
+            <button class="nav-tab active" data-nav="thumbs" data-i18n="pages">Pages</button>
+            <button class="nav-tab" data-nav="bookmarks" data-i18n="bookmarks">Bookmarks</button>
+            <button class="nav-tab" data-nav="attachments" data-i18n="attachments">Attachments</button>
+          </div>
+          <div id="nav-thumbs" class="nav-pane"><div id="thumbs" class="thumbs"></div></div>
+          <div id="nav-bookmarks" class="nav-pane hidden">
+            <button class="btn block" id="bm-add" data-i18n="addBookmark">Bookmark current page</button>
+            <div id="bookmarks" class="nav-list"></div>
+          </div>
+          <div id="nav-attachments" class="nav-pane hidden">
+            <button class="btn block" id="att-add" data-i18n="addAttachment">Attach files…</button>
+            <div id="attachments" class="nav-list"></div>
+          </div>
         </section>
         <section id="panel-search" class="panel hidden">
           <h3><span data-i18n="searchResults">Search results</span> <span id="search-count" class="badge"></span></h3>
@@ -124,6 +151,62 @@
             <button class="btn block" id="tool-page-numbers" data-i18n="apply">Apply</button>
           </details>
           <details>
+            <summary data-i18n="toolHeaderFooter">Header / footer &amp; Bates</summary>
+            <p class="hint" data-i18n="toolHeaderFooterHint">Tokens: {n} page, {total} pages, {bates} Bates number, {date} today.</p>
+            <label><span data-i18n="header">Header</span><input id="hf-header" type="text" value="" placeholder="{date}" /></label>
+            <label><span data-i18n="footer">Footer</span><input id="hf-footer" type="text" value="{bates}" /></label>
+            <div class="row">
+              <label><span data-i18n="batesPrefix">Bates prefix</span><input id="hf-prefix" type="text" value="DOC" /></label>
+              <label><span data-i18n="batesStart">Start</span><input id="hf-start" type="number" min="0" value="1" /></label>
+            </div>
+            <div class="row">
+              <label>
+                <span data-i18n="align">Align</span>
+                <select id="hf-align">
+                  <option value="left">left</option>
+                  <option value="center" selected>center</option>
+                  <option value="right">right</option>
+                </select>
+              </label>
+              <label><span data-i18n="pageRangeOptional">Page range (empty = all)</span><input id="hf-range" type="text" placeholder="1-3" /></label>
+            </div>
+            <button class="btn block" id="tool-header-footer" data-i18n="apply">Apply</button>
+          </details>
+          <details>
+            <summary data-i18n="toolCrop">Crop pages</summary>
+            <p class="hint" data-i18n="toolCropHint">Margins in points (72 pt = 1 inch).</p>
+            <div class="row">
+              <label><span data-i18n="top">Top</span><input id="crop-top" type="number" min="0" value="36" /></label>
+              <label><span data-i18n="bottom">Bottom</span><input id="crop-bottom" type="number" min="0" value="36" /></label>
+            </div>
+            <div class="row">
+              <label><span data-i18n="left">Left</span><input id="crop-left" type="number" min="0" value="36" /></label>
+              <label><span data-i18n="right">Right</span><input id="crop-right" type="number" min="0" value="36" /></label>
+            </div>
+            <label><span data-i18n="pageRangeOptional">Page range (empty = all)</span><input id="crop-range" type="text" placeholder="1-3" /></label>
+            <button class="btn block" id="tool-crop" data-i18n="apply">Apply</button>
+          </details>
+          <details>
+            <summary data-i18n="toolCompare">Compare PDFs</summary>
+            <p class="hint" data-i18n="toolCompareHint">Compare the text of this document with another PDF, page by page.</p>
+            <button class="btn block" id="tool-compare" data-i18n="chooseFile">Choose file…</button>
+            <div id="compare-result" class="report"></div>
+          </details>
+          <details>
+            <summary data-i18n="toolInspect">Document check</summary>
+            <p class="hint" data-i18n="toolInspectHint">Count words and find pages without text, odd sizes, comments, or rotation.</p>
+            <button class="btn block" id="tool-inspect" data-i18n="run">Run</button>
+            <div id="inspect-result" class="report"></div>
+          </details>
+          <details>
+            <summary data-i18n="toolSanitize">Remove hidden information</summary>
+            <label class="check"><input id="san-meta" type="checkbox" checked /><span data-i18n="sanMetadata">Metadata</span></label>
+            <label class="check"><input id="san-att" type="checkbox" checked /><span data-i18n="attachments">Attachments</span></label>
+            <label class="check"><input id="san-js" type="checkbox" checked /><span data-i18n="sanJs">JavaScript and actions</span></label>
+            <label class="check"><input id="san-annots" type="checkbox" /><span data-i18n="sanAnnots">Comments and links</span></label>
+            <button class="btn block danger" id="tool-sanitize" data-i18n="apply">Apply</button>
+          </details>
+          <details>
             <summary data-i18n="toolConvert">Convert</summary>
             <label><span data-i18n="pageRangeOptional">Page range (empty = all)</span><input id="img-range" type="text" placeholder="1-3" /></label>
             <div class="row">
@@ -160,6 +243,7 @@
             <button class="tool" data-tool="note" data-i18n="toolNote">Note</button>
             <button class="tool" data-tool="stamp" data-i18n="toolStamp">Stamp</button>
             <button class="tool" data-tool="whiteout" data-i18n="toolWhiteout">Whiteout</button>
+            <button class="tool" data-tool="redact" data-i18n="toolRedact" data-i18n-title="toolRedactHint">Redact</button>
             <button class="tool" data-tool="image" data-i18n="toolImage">Image</button>
             <button class="tool" data-tool="eraser" data-i18n="toolEraser">Eraser</button>
           </div>
@@ -214,6 +298,8 @@
     <input id="file-merge" type="file" accept="application/pdf,.pdf" multiple hidden />
     <input id="file-images" type="file" accept="image/png,image/jpeg" multiple hidden />
     <input id="file-annot-image" type="file" accept="image/png,image/jpeg" hidden />
+    <input id="file-attach" type="file" multiple hidden />
+    <input id="file-compare" type="file" accept="application/pdf,.pdf" hidden />
 
     <script type="module" src="/src/main.ts"></script>
   </body>

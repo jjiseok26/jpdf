@@ -3,11 +3,13 @@ import {
   PDFName,
   PDFString,
   PDFHexString,
+  PDFDict,
   StandardFonts,
   degrees,
   rgb,
   type PDFPage,
   type PDFFont,
+  type PDFRef,
   type RGB,
 } from 'pdf-lib';
 
@@ -34,6 +36,8 @@ export type Annotation =
   | { type: 'highlight'; page: number; rect: Rect; color: string; opacity?: number }
   | { type: 'rect'; page: number; rect: Rect; color: string; width?: number }
   | { type: 'whiteout'; page: number; rect: Rect }
+  /** Drawn as a black box; callers must rasterize the page to actually remove the content underneath. */
+  | { type: 'redact'; page: number; rect: Rect }
   | { type: 'ink'; page: number; points: [number, number][]; color: string; width?: number }
   | { type: 'text'; page: number; x: number; y: number; text: string; size: number; color: string }
   | { type: 'stamp'; page: number; x: number; y: number; text: string; size: number; color: string }
@@ -370,6 +374,9 @@ export async function applyAnnotations(bytes: Bytes, annotations: Annotation[]):
       case 'whiteout':
         page.drawRectangle({ ...rectBox(a.rect), color: rgb(1, 1, 1) });
         break;
+      case 'redact':
+        page.drawRectangle({ ...rectBox(a.rect), color: rgb(0, 0, 0) });
+        break;
       case 'ink': {
         const pts = a.points;
         const color = hexToRgb(a.color);
@@ -422,6 +429,220 @@ export async function applyAnnotations(bytes: Bytes, annotations: Annotation[]):
         const img = await doc.embedPng(a.png);
         page.drawImage(img, rectBox(a.rect));
         break;
+      }
+    }
+  }
+  return doc.save();
+}
+
+export interface Bookmark {
+  title: string;
+  /** 0-based page index. */
+  page: number;
+  children?: Bookmark[];
+}
+
+/** Replace the document outline (bookmarks). An empty list removes it. */
+export async function setBookmarks(bytes: Bytes, items: Bookmark[]): Promise<Bytes> {
+  const doc = await load(bytes);
+  const pages = doc.getPages();
+  const ctx = doc.context;
+  const count = (list: Bookmark[]): number => list.reduce((n, b) => n + 1 + count(b.children ?? []), 0);
+  const build = (list: Bookmark[], parent: PDFRef): PDFRef[] => {
+    const refs = list.map(() => ctx.nextRef());
+    list.forEach((b, i) => {
+      const page = pages[b.page];
+      if (!page) throw new Error(`Bookmark "${b.title}" refers to missing page ${b.page + 1}`);
+      const dict = ctx.obj({
+        Title: PDFHexString.fromText(b.title),
+        Parent: parent,
+        Dest: [page.ref, 'XYZ', null, page.getHeight(), null],
+      }) as PDFDict;
+      if (i > 0) dict.set(PDFName.of('Prev'), refs[i - 1]);
+      if (i < list.length - 1) dict.set(PDFName.of('Next'), refs[i + 1]);
+      const kids = build(b.children ?? [], refs[i]);
+      if (kids.length) {
+        dict.set(PDFName.of('First'), kids[0]);
+        dict.set(PDFName.of('Last'), kids[kids.length - 1]);
+        dict.set(PDFName.of('Count'), ctx.obj(count(b.children!)));
+      }
+      ctx.assign(refs[i], dict);
+    });
+    return refs;
+  };
+  if (items.length === 0) {
+    doc.catalog.delete(PDFName.of('Outlines'));
+    return doc.save();
+  }
+  const rootRef = ctx.nextRef();
+  const top = build(items, rootRef);
+  ctx.assign(rootRef, ctx.obj({ Type: 'Outlines', First: top[0], Last: top[top.length - 1], Count: count(items) }));
+  doc.catalog.set(PDFName.of('Outlines'), rootRef);
+  doc.catalog.set(PDFName.of('PageMode'), PDFName.of('UseOutlines'));
+  return doc.save();
+}
+
+export interface AttachmentInput {
+  name: string;
+  bytes: Bytes;
+  mimeType?: string;
+  description?: string;
+}
+
+export async function addAttachments(bytes: Bytes, files: AttachmentInput[]): Promise<Bytes> {
+  const doc = await load(bytes);
+  for (const f of files) {
+    await doc.attach(f.bytes, f.name, {
+      mimeType: f.mimeType || 'application/octet-stream',
+      description: f.description,
+      creationDate: new Date(),
+      modificationDate: new Date(),
+    });
+  }
+  return doc.save();
+}
+
+/** Margins in PDF points, measured on the unrotated page. */
+export interface Margins {
+  top: number;
+  right: number;
+  bottom: number;
+  left: number;
+}
+
+/** Shrink the visible area (CropBox) of the given pages. */
+export async function cropPages(bytes: Bytes, indices: number[], m: Margins): Promise<Bytes> {
+  const doc = await load(bytes);
+  const pages = doc.getPages();
+  for (const i of indices) {
+    const page = pages[i];
+    if (!page) throw new Error(`Page ${i + 1} does not exist`);
+    const box = page.getCropBox();
+    const width = box.width - m.left - m.right;
+    const height = box.height - m.top - m.bottom;
+    if (width < 1 || height < 1) throw new Error(`Margins are larger than page ${i + 1}`);
+    page.setCropBox(box.x + m.left, box.y + m.bottom, width, height);
+  }
+  return doc.save();
+}
+
+export type Align = 'left' | 'center' | 'right';
+
+export interface HeaderFooterOptions {
+  header?: string;
+  footer?: string;
+  align?: Align;
+  size?: number;
+  margin?: number;
+  color?: string;
+  /** 0-based pages to stamp; default all. */
+  pages?: number[];
+  /** Bates numbering: {bates} = prefix + zero-padded counter + suffix. */
+  bates?: { prefix?: string; suffix?: string; start?: number; digits?: number };
+  date?: Date;
+}
+
+/**
+ * Stamp header/footer text. Tokens: {n} page number, {total} page count,
+ * {bates} Bates number (counts stamped pages only), {date} yyyy-mm-dd.
+ */
+export async function addHeaderFooter(bytes: Bytes, opts: HeaderFooterOptions): Promise<Bytes> {
+  const header = opts.header?.trim() ?? '';
+  const footer = opts.footer?.trim() ?? '';
+  if (!header && !footer) throw new Error('Header and footer are empty');
+  for (const s of [header, footer]) {
+    if (!isWinAnsiEncodable(s)) throw new Error('Header/footer text must use Latin characters');
+  }
+  const doc = await load(bytes);
+  const font = await doc.embedFont(StandardFonts.Helvetica);
+  const size = opts.size ?? 10;
+  const margin = opts.margin ?? 24;
+  const align = opts.align ?? 'center';
+  const color = hexToRgb(opts.color ?? '#333333');
+  const all = doc.getPages();
+  const targets = opts.pages ?? [...all.keys()];
+  const d = opts.date ?? new Date();
+  const date = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  const b = opts.bates ?? {};
+  targets.forEach((idx, k) => {
+    const page = all[idx];
+    if (!page) throw new Error(`Page ${idx + 1} does not exist`);
+    const bates = `${b.prefix ?? ''}${String((b.start ?? 1) + k).padStart(b.digits ?? 6, '0')}${b.suffix ?? ''}`;
+    const fill = (tpl: string) =>
+      tpl.replace(/\{n\}/g, String(idx + 1)).replace(/\{total\}/g, String(all.length)).replace(/\{bates\}/g, bates).replace(/\{date\}/g, date);
+    const { x: bx, y: by, width, height } = page.getCropBox();
+    const draw = (tpl: string, y: number) => {
+      if (!tpl) return;
+      const label = fill(tpl);
+      const tw = font.widthOfTextAtSize(label, size);
+      const x = align === 'left' ? bx + margin : align === 'right' ? bx + width - margin - tw : bx + (width - tw) / 2;
+      page.drawText(label, { x, y, size, font, color });
+    };
+    draw(header, by + height - margin - size);
+    draw(footer, by + margin);
+  });
+  return doc.save();
+}
+
+/** Replace pages with full-page PNG images of the same size (used for true redaction). */
+export async function replacePagesWithImages(bytes: Bytes, images: Map<number, Bytes>): Promise<Bytes> {
+  const doc = await load(bytes);
+  const pages = doc.getPages();
+  for (const [idx, png] of images) {
+    const old = pages[idx];
+    if (!old) throw new Error(`Page ${idx + 1} does not exist`);
+    const { width, height } = old.getSize();
+    const rotation = old.getRotation().angle;
+    const img = await doc.embedPng(png);
+    // The image is the rendered (already rotated) view, so the new page is unrotated in display orientation.
+    const [w, h] = rotation % 180 === 0 ? [width, height] : [height, width];
+    doc.removePage(idx);
+    doc.insertPage(idx, [w, h]).drawImage(img, { x: 0, y: 0, width: w, height: h });
+  }
+  return doc.save();
+}
+
+export interface SanitizeOptions {
+  metadata?: boolean;
+  attachments?: boolean;
+  javascript?: boolean;
+  annotations?: boolean;
+}
+
+/** Remove hidden information: metadata, embedded files, document JavaScript/actions, annotations. */
+export async function sanitize(bytes: Bytes, opts: SanitizeOptions = { metadata: true, attachments: true, javascript: true }): Promise<Bytes> {
+  const doc = await load(bytes);
+  const cat = doc.catalog;
+  if (opts.metadata) {
+    cat.delete(PDFName.of('Metadata'));
+    const info = doc.context.trailerInfo.Info;
+    if (info) doc.context.assign(info as PDFRef, doc.context.obj({}));
+    doc.setProducer('vPDF');
+  }
+  const names = cat.lookupMaybe(PDFName.of('Names'), PDFDict);
+  if (opts.attachments) names?.delete(PDFName.of('EmbeddedFiles'));
+  if (opts.javascript) {
+    names?.delete(PDFName.of('JavaScript'));
+    cat.delete(PDFName.of('OpenAction'));
+    cat.delete(PDFName.of('AA'));
+    for (const page of doc.getPages()) page.node.delete(PDFName.of('AA'));
+  }
+  for (const page of doc.getPages()) {
+    const annots = page.node.Annots();
+    if (!annots) continue;
+    if (opts.annotations) {
+      page.node.delete(PDFName.of('Annots'));
+      continue;
+    }
+    for (let i = annots.size() - 1; i >= 0; i--) {
+      const a = annots.lookup(i);
+      if (!(a instanceof PDFDict)) continue;
+      const sub = a.get(PDFName.of('Subtype'));
+      if (opts.attachments && sub === PDFName.of('FileAttachment')) annots.remove(i);
+      else if (opts.javascript) {
+        a.delete(PDFName.of('AA'));
+        const action = a.lookupMaybe(PDFName.of('A'), PDFDict);
+        if (action?.get(PDFName.of('S')) === PDFName.of('JavaScript')) a.delete(PDFName.of('A'));
       }
     }
   }

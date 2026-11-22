@@ -2,9 +2,93 @@
 
 ## 1. 범위와 방법
 
-- **REA 해석**: 저장소에 UPDF 바이너리나 "REA" 도구가 없어서 REA를 *Reverse-Engineering Analysis*(역설계 분석)로 해석했습니다.
-- **방법**: 상용 바이너리를 디컴파일하지 않았습니다(라이선스/법적 이유). 대신 공개 정보(공식 웹사이트, 제품 소개·도움말, 앱 스토어 설명)를 바탕으로 **기능 단위로 분해(black-box 분석)** 하고, 이를 오픈소스 스택으로 재구성했습니다.
-- **주의**: 내부 구현(렌더링 엔진, OCR 엔진 등)은 공개적으로 확인되지 않았으므로 아래 "추정"으로 표기한 내용은 가설입니다.
+- **REA**: [REA (Reverse Engineer Anything, npm `rea-agents`)](https://github.com/morluto/rea)는 바이너리·패키지를 실행하지 않고 정적으로 분석해서 Evidence(증거 기록)를 돌려주는 MCP 서버/CLI입니다.
+- **1차 분석 (PR #2)**: REA와 UPDF가 없는 환경이라 공개 정보로 기능을 분해했습니다(2~5장).
+- **2차 분석 (R장)**: 사용자 Windows PC에 설치된 **UPDF 3.0.1.0** (`C:\Program Files (x86)\UPDF`)을 **REA 6.10.1 CLI**로 분석했습니다.
+  - Cursor에 등록된 REA MCP 서버는 연결 오류 상태였고, `npx` 캐시의 `rea-agents@6.7.0`은 의존성 파일이 빠져서 실행되지 않았습니다. 그래서 임시 폴더에 `rea-agents@6.10.1`을 새로 설치해서 CLI로 실행했습니다(설정 파일은 바꾸지 않음).
+  - `rea doctor` 결과 네이티브 디컴파일 엔진(Ghidra, Hopper, IDA, Kuna)이 없습니다. 그래서 **엔진 없이 동작하는 REA 도구**만 썼습니다: `inspect-pe-imports`(임포트 테이블), `inspect-pe-resources`, `inspect-pe-certificates`, `inspect-managed-artifact`.
+- **원칙**: 디컴파일이나 코드 복사는 하지 않았습니다. DLL 간 임포트 심볼 이름(어떤 모듈이 어떤 기능을 쓰는지)과 설치 폴더 구성만 관찰해서 **구조와 기능 목록**을 얻고, vPDF는 오픈소스(pdf.js, pdf-lib)로 새로 구현했습니다.
+- **표기**: *관찰* = REA Evidence나 파일 목록에서 직접 확인한 사실, *추론* = 관찰에서 이끌어낸 해석, *미확인* = 정적 분석으로 알 수 없는 부분입니다.
+
+## R. REA 분석 결과 (UPDF 3.0.1.0, Windows x64)
+
+### R.1 식별 정보 (관찰)
+
+| 항목 | 값 | 근거 |
+| --- | --- | --- |
+| 실행 파일 | `UPDF.exe` PE32+ x86-64, 19,130,416 bytes, SHA-256 `05af2268…a26fd` | `inspect_pe_imports` Evidence `ev_d915b483…` |
+| 제조사 | Superace Software Technology Co., Ltd. (버전 리소스) | `inspect_pe_resources` Evidence `ev_830dccbf…` |
+| 코드 서명 | Authenticode PKCS#7 서명(SHA-256 다이제스트) 1개 | `inspect_pe_certificates` (서명 검증은 하지 않음) |
+| 관리 코드 여부 | `updfofficeaddin.dll`도 CLI 디렉터리가 없는 네이티브 DLL (.NET 아님) | `inspect_managed_artifact` Evidence `ev_b55dd4af…` |
+
+### R.2 아키텍처 (관찰 + 추론)
+
+`UPDF.exe`의 임포트 테이블(DLL별 함수 수)에서 계층 구조가 그대로 드러납니다.
+
+```text
+UPDF.exe (C++ / Qt 6 Widgets UI)
+ ├─ Qt6Widgets 1861, Qt6Core 1676, Qt6Gui 975 ......... 데스크톱 UI (QWidget 기반, QML은 일부: Qt6Quick 4)
+ ├─ Qt6WebEngine* 145, Qt6WebChannel 6 ................ 내장 Chromium 웹뷰 (로그인, 결제, AI 채팅 화면 추론)
+ ├─ Qt6Multimedia 57, Qt6TextToSpeech 17, Qt6Svg ...... 소리 내어 읽기(QTextToSpeech::say), 아이콘/미디어
+ ├─ Qt6PrintSupport 21, WINSPOOL ...................... 인쇄
+ ├─ UPDFKit.dll 741 ................................... 자체 PDF 엔진 (C API)
+ ├─ network.dll 464 ................................... 계정, 클라우드, AI, 분석(GA), 사용량 제한
+ ├─ utils.dll 139 ..................................... 설정, HTTP 요청, 다운로드/업데이트, 언어 카탈로그, 라이선스
+ ├─ signaturetool.dll 17 .............................. 인증서·디지털 서명
+ └─ (동적 로드) SolidFramework\Win64\* ................ Office 변환·OCR 엔진
+```
+
+- **PDF 엔진 `UPDFKit.dll` (추론: PDFium 기반)**: 내보내는 함수 이름이 `PDF_LoadDocument`, `PDF_RenderPageBitmap`, `FORM_OnLButtonDown`, `PDFDOC_InitFormFillEnvironment`처럼 PDFium의 `FPDF_*`/`FORM_*` 규칙과 같고, `PDFV8_Init`(V8 자바스크립트)이 있으며, `THIRD_PARTY_NOTICES.txt`에 PDFium·V8이 나옵니다. 자체 임포트는 Win32/CRT뿐이라 단일 정적 링크 엔진입니다.
+- **변환/OCR (관찰)**: `SolidFramework\Win64`에 `DOCXFlt.flt`, `XlsxFlt.flt`, `PptxFlt.flt`, `htmFlt.flt`, `RtfFlt.flt`, `CsvFlt.flt`, `JsonFlt.flt`, `txtFlt.flt`, `PdfFlt.flt`와 `ocr_solid.dll`, `tesseract.dll`이 있습니다. 즉 Office 변환은 상용 **Solid Framework SDK**, OCR은 Solid OCR + **Tesseract**입니다.
+- **기타 라이브러리 (관찰)**: OpenSSL 3, libcurl, zlib, 7-Zip, cld2(언어 감지), rlottie(애니메이션), Crashpad(크래시 리포트), gafirebase(Google Analytics/Firebase).
+- **테마 (관찰)**: `runtime-rcc`에 Qt 리소스 팩 15개가 있습니다(`updf-theme-light*`, `updf-theme-dark*` × blue/green/orange/purple/red/burgundy). 밝은/어두운 모드 × 강조색 구조입니다.
+- **셸 통합 (관찰)**: `updfthumbnail.dll`(탐색기 미리보기), `updfexplpv.dll`, `updfextension*.dll`/`.msix`(탐색기 메뉴), `updfofficeaddin.dll`(Office 추가 기능).
+
+### R.3 PDF 엔진 기능 지도 (UPDF.exe가 쓰는 UPDFKit API, 관찰)
+
+| API 그룹 (함수 수) | 대표 함수 | 의미하는 기능 |
+| --- | --- | --- |
+| `PDFAnnot` (104) | `AddInkStroke`, `SetCalloutPoints`, `GetMeasureValue`, `SetAttachmentPoints` | 실제 PDF 주석 객체 편집, 측정 도구, 설명선 |
+| `PDFPageField`/`PDFPageFields` (113) | `SetCalculateAction`, `SetFormatAction`, `NewAndAddField` | 양식 필드 만들기·계산·서식 |
+| `PDFJS`/`PDFJSInterpreter` (31) | `CreateNumberFormatScript`, `CreateDateKeystrokeScript` | Acrobat 호환 양식 스크립트 생성 |
+| `PDFText`/`PDFTextSearcher`/`PDFInsertionPoint` (73) | `InsertEx`, `RemovePrevChar`, `ReplaceText`, `MoveWordForward` | 기존 텍스트 직접 편집(커서 단위), 찾아 바꾸기 |
+| `PDFImage`/`PDFPath`/`PDFShading`/`PDFPageObj` (31) | `CropRect`, `Rotate`, `FlipH`, `ReplaceBitmap` | 이미지·도형 객체 편집 |
+| `PDFTagged`/`PDFTaggedElement` (60) | `SetHeaderFooterFormat`, `SetPageRange`, `SetTiling`, `CreateTrialWatermark` | 머리글/바닥글, 워터마크, 배경(페이지 범위, 바둑판) |
+| `PDFPage` (37) | `SetCropBox`, `Flatten`, `AddImage` | 자르기, 평탄화 |
+| `PDFDoc` (17) | `CountWords`, `FindImageOnlyPages`, `FindDifferentSizePages`, `FindAnnotatedPages`, `FindTextRotatedPages`, `AddAttachment` | 문서 점검(일괄 처리 조건), 첨부 파일 |
+| `PDFBookmark` (10), `PDFAttachment` (13), `PDFLink`/`PDFDest`/`PDFAction` (25) | `AddChild`, `InsertAfter`, `SetDest` | 북마크 편집, 첨부, 링크 |
+| `PDFComparator` (7) | `SetLeftDocument`, `Execute`, `GetResultWithJson`, `ExportResultToPDF` | 두 PDF 비교 |
+| `PDFRedact` (4) | `Apply`, `ApplyRedactions`, `SanitizeDocument`, `RemoveHiddenInfo` | 가리기(실제 삭제), 숨은 정보 제거 |
+| `PDFMerge` (8), `PDFOptimizer` (3), `PDFExport` (11) | `SetKeepBookmark`, `CreateByConfig`, `ExportPDFX`, `ExportScanPDF` | 병합, 압축, PDF/A·PDF/X, 스캔 PDF |
+| `PDFSignature` (6) + `signaturetool` | `Sign`, `isAllSigatureValid`, `ImportCertificate` | 디지털 서명·인증서 |
+| `PDFInvoice`/`PDFExpense` (10) | `IsInvoice`, `GetCategory` | 청구서·영수증 인식 (AI) |
+| `PDFTranslator` (4) | `SetTranslation` | PDF 번역 |
+| `PDFUndoCommand` (3), `PDFSerialize` (8) | `Undo`, `FromAnnots` | 실행 취소, 복사·붙여넣기 직렬화 |
+| `PDFTrialWatermark` (3) | `Add`, `Remove` | 무료판 워터마크 |
+
+### R.4 UI·서비스 구조 (관찰)
+
+- **화면 구성**: `network.dll`의 분석 이벤트 이름(`GaManager::take*`)이 UI 화면을 그대로 보여 줍니다. 홈(`takeHomeTools`), 읽기 툴바(`takeReadToolbarClick`), 보기 설정, **왼쪽 내비게이션 탭**(`takeNavigationBookmark`, `takeNavigationAttachment`, `takeNavigationComment`, `takeNavigationFind`, `takeNavigationThumbnailMenu`), 페이지 구성(`takeOrganizeClick`, `takeExtractApply`, `takeInsertApply`, `takeReplaceApply`, `takeSplitApply`, `takeCropApply`, `takeSplitPageClick`), 주석·편집(`takeCommentApply`, `takeEditTextApply`, `takeEditImageApply`), 양식(`takeFormApply`), 가리기(`takeRedactApply`), 비교(`takeComparePageClick`), 일괄 처리(`takeBatchMergeApply`, `takeBatchConvertApply`, `takeBatchOCRApply`, `takeBatchEncryptApply`, `takeBatchCompressApply`, `takeBatchPrintApply`), AI(`takeCopilotClick`, `takeAIGenerateBookmark`, `takeAIStampApply`, `takeAIGenerateImageClick`), 공유(`takeUPDFShare`).
+- **AI (`ChatGPTManager`, 51)**: `ReqAskExplain`, `sigAskSummarizeRsp`, `sigAskTranslateRsp`, `sigChatPdfGPTRsp`, `ReqChatHistory`. 클라우드 LLM 서버(`AIServerHost`)로 요청합니다.
+- **클라우드 (`CloudManager` 111, `OssWrapper`, `TransportController`)**: 업로드/다운로드, 버전, 공유 링크, 서명 목록 동기화. 객체 스토리지(OSS) 업로드.
+- **계정·과금 (`UserCenterManager`, `Loginutil`, `LimitUseMgr`, `EnterpriseLimitUse`)**: 기기 바인딩, 요금제, OCR·변환 남은 횟수, 일괄 처리·비교·워터마크 제한, 기업판 정책.
+- **미확인**: 함수 내부 로직, 네트워크 프로토콜 상세, 실행 중 동작. 디컴파일 엔진이 없고 앱을 실행하지 않았습니다.
+
+### R.5 분석 결과를 vPDF 설계에 반영한 방법
+
+| REA에서 찾은 UPDF 모듈 | vPDF 구현 (이번 변경) | 방식 |
+| --- | --- | --- |
+| 내비게이션 탭: 썸네일/북마크/첨부 | 사이드바 탭 3개 | pdf.js `getOutline`/`getAttachments`로 읽기 |
+| `PDFBookmark_AddChild/SetDest` | 북마크 추가·삭제, 중첩 구조 저장 | `setBookmarks`: `/Outlines` 트리를 직접 작성 |
+| `PDFDoc_AddAttachment` | 파일 첨부·다운로드 | `addAttachments` (pdf-lib `attach`) |
+| `PDFPage_SetCropBox`, `takeCropApply` | 페이지 자르기(여백, 페이지 범위) | `cropPages` |
+| `PDFTaggedElement_SetHeaderFooterFormat/SetPageRange` | 머리글/바닥글 + 베이츠 번호 + 날짜 토큰 | `addHeaderFooter` |
+| `PDFRedact_Apply` | 가리기 도구 (실제 삭제) | 검은 상자를 그린 뒤 해당 페이지를 이미지로 바꿔 텍스트를 없앰 (`replacePagesWithImages`) |
+| `PDFRedact_SanitizeDocument/RemoveHiddenInfo` | 숨은 정보 제거 | `sanitize`: 메타데이터, 첨부, JavaScript/OpenAction, 주석 |
+| `PDFDoc_CountWords/Find*Pages` | 문서 점검 | `inspectDocument`: 단어·글자 수, 텍스트 없는 페이지(OCR 대상), 크기 다른 페이지, 주석·회전 페이지 |
+| `PDFComparator_*` | PDF 비교 | `compareTexts`: 페이지별 줄 단위 LCS diff, 보고서 다운로드 |
+| `QTextToSpeech::say` | 소리 내어 읽기 | Web Speech API, 한글이면 `ko-KR` |
+| `updf-theme-{light,dark}{color}.rcc` | 밝은/어두운 × 5색 테마 | CSS 변수 (`data-theme`, `data-accent`) |
 
 ## 2. 제품 개요
 
@@ -78,15 +162,21 @@ UX 관찰 결과(이 패턴을 vPDF에 그대로 반영):
 | PDF → PNG/JPG/TXT, 이미지 → PDF | 구현 | pdf.js 래스터화(2배), 텍스트 추출, pdf-lib 이미지 임베드(A4 맞춤) |
 | 문서 속성(메타데이터), 최적화 | 구현 | 최적화는 객체 스트림으로 다시 저장(이미지 재압축은 하지 않음) |
 | 한/영 UI | 구현 | 브라우저 언어로 자동 선택, 토글 가능 |
+| 북마크, 첨부 파일 (내비게이션 탭) | 구현 | `/Outlines` 직접 작성, pdf-lib `attach`. 페이지 구성·병합·최적화는 새 문서를 만들기 때문에 북마크와 첨부가 빠집니다 |
+| 자르기, 머리글/바닥글, 베이츠 번호 | 구현 | CropBox 설정, 페이지 범위·토큰 지원 |
+| 가리기(Redaction), 숨은 정보 제거 | 구현 | 가린 페이지는 이미지로 바뀌어서(144dpi) 그 페이지의 텍스트 선택·검색은 할 수 없습니다 |
+| PDF 비교, 문서 점검 | 구현 | 텍스트 기준 비교(레이아웃·이미지 차이는 감지하지 않음) |
+| 소리 내어 읽기, 테마 | 구현 | Web Speech API, CSS 변수 |
 | 기존 텍스트 직접 편집 | 부분 구현 | 흰색 지우개와 텍스트로 대체(콘텐츠 스트림 편집은 하지 않음) |
-| Office 변환, OCR, AI, 암호화, 가리기, 양식, 디지털 서명 | 미구현 | 레이아웃 분석/OCR 엔진/LLM/암호화 라이브러리가 필요해서 범위 밖. 확장 지점은 6장 참고 |
+| Office 변환, OCR, AI, 암호화, 양식, 디지털 서명 | 미구현 | UPDF도 상용 SDK(Solid Framework, Tesseract)와 클라우드 LLM을 씁니다. 확장 지점은 6장 참고 |
 
 ### 코드 구조
 
 ```text
 src/core/pdf-ops.ts  순수 함수(바이트 입력 → 바이트 출력): merge, organize, splitEvery, extract/delete/rotate,
-                     addWatermark, addPageNumbers, imagesToPdf, get/setMetadata, optimize, applyAnnotations
-src/core/text.ts     텍스트 추출, 검색, TXT 내보내기(pdf.js 문서 인터페이스만 의존)
+                     addWatermark, addPageNumbers, imagesToPdf, get/setMetadata, optimize, applyAnnotations,
+                     setBookmarks, addAttachments, cropPages, addHeaderFooter, replacePagesWithImages, sanitize
+src/core/text.ts     텍스트 추출, 검색, TXT 내보내기, 문서 점검(inspectDocument), 비교(compareTexts/diffReport)
 src/ui/*             i18n(한/영), DOM 유틸, 캔버스 래스터화(한글 텍스트 → PNG)
 src/main.ts          앱 상태, 뷰어, 주석 오버레이, 페이지 구성 그리드, 도구 패널 연결
 tests/unit           코어 로직 Vitest 테스트(pdf.js로 결과 PDF를 다시 읽어서 검증)
@@ -101,9 +191,9 @@ tests/e2e/smoke.mjs  Playwright로 실제 UI를 조작하고 저장한 PDF를 �
 
 ## 6. 향후 확장
 
-1. **OCR**: tesseract.js로 페이지 이미지를 인식하고, 보이지 않는 텍스트 레이어를 추가합니다.
-2. **AI 요약/번역/채팅**: `extractPageTexts` 결과를 LLM API로 보냅니다(키는 서버에서 관리).
-3. **암호화/가리기**: qpdf(wasm)나 서버 측 처리가 필요합니다.
+1. **OCR**: UPDF도 Tesseract를 씁니다. tesseract.js로 `inspectDocument`의 텍스트 없는 페이지를 인식하고, 보이지 않는 텍스트 레이어를 추가합니다.
+2. **AI 요약/번역/채팅**: `extractPageTexts` 결과를 LLM API로 보냅니다(키는 서버에서 관리). UPDF의 `ChatGPTManager`처럼 요약·설명·번역·채팅 요청을 분리합니다.
+3. **암호화**: qpdf(wasm)나 서버 측 처리가 필요합니다. 가리기는 이번에 페이지 이미지화 방식으로 구현했고, 텍스트를 남기는 정밀 가리기는 콘텐츠 스트림 편집이 필요합니다.
 4. **실제 주석 객체**: 형광펜과 잉크도 `/Highlight`, `/Ink` 주석으로 저장해서 다시 편집할 수 있게 합니다.
 5. **Office 변환**: 텍스트 블록 좌표를 이용해 DOCX를 생성합니다(레이아웃 분석 필요).
 6. **데스크톱 앱**: Tauri나 Electron으로 감싸서 파일 시스템과 연동합니다.

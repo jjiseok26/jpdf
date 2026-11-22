@@ -313,6 +313,11 @@ details select {
   border-radius: 6px;
   color: var(--text);
 }
+details label input,
+details label select {
+  width: 100%;
+  min-width: 0;
+}
 details input[type='color'] {
   height: 30px;
   width: 100%;
@@ -643,6 +648,175 @@ mark {
   to {
     transform: rotate(360deg);
   }
+}
+
+/* ------------------------------------------------ themes (light/dark × accent, like UPDF's theme packs) */
+:root[data-accent='blue'] {
+  --accent: #2563eb;
+  --accent-600: #1d4ed8;
+  --accent-50: #e8efff;
+}
+:root[data-accent='green'] {
+  --accent: #16a34a;
+  --accent-600: #15803d;
+  --accent-50: #e6f6ec;
+}
+:root[data-accent='orange'] {
+  --accent: #ea7a12;
+  --accent-600: #c96508;
+  --accent-50: #fdf0e3;
+}
+:root[data-accent='red'] {
+  --accent: #dc2650;
+  --accent-600: #be1840;
+  --accent-50: #fce8ed;
+}
+:root[data-theme='dark'] {
+  --bg: #16161d;
+  --panel: #20202a;
+  --border: #33333f;
+  --text: #e8e8f0;
+  --muted: #9a9aab;
+  --accent-50: color-mix(in srgb, var(--accent) 22%, #20202a);
+  --accent-600: color-mix(in srgb, var(--accent) 70%, #fff);
+  color-scheme: dark;
+}
+:root[data-theme='dark'] .busy {
+  background: #0006;
+}
+.logo,
+.drop-overlay {
+  background: var(--accent);
+}
+.drop {
+  border-color: color-mix(in srgb, var(--accent) 35%, transparent);
+}
+input,
+select,
+textarea {
+  background: var(--panel);
+}
+.theme-select {
+  height: 32px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 0 6px;
+  font-size: 12px;
+}
+#btn-read-aloud.active {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+
+/* ------------------------------------------------ navigation tabs */
+.nav-tabs {
+  display: flex;
+  gap: 2px;
+  margin-bottom: 10px;
+  border-bottom: 1px solid var(--border);
+}
+.nav-tab {
+  flex: 1;
+  border: none;
+  background: none;
+  padding: 6px 2px;
+  font-size: 12px;
+  color: var(--muted);
+  cursor: pointer;
+  border-bottom: 2px solid transparent;
+}
+.nav-tab.active {
+  color: var(--accent-600);
+  border-bottom-color: var(--accent);
+  font-weight: 600;
+}
+.nav-list {
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.nav-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+}
+.nav-link {
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+  border: none;
+  background: none;
+  padding: 5px 4px;
+  border-radius: 4px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+button.nav-link:hover {
+  background: var(--accent-50);
+}
+.btn.small {
+  width: 24px;
+  height: 24px;
+  font-size: 13px;
+}
+
+/* ------------------------------------------------ reports */
+.report:empty {
+  display: none;
+}
+.report {
+  margin-top: 8px;
+  font-size: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.report-row b {
+  display: block;
+  font-weight: 600;
+  margin-bottom: 3px;
+}
+.chip {
+  border: 1px solid var(--border);
+  background: var(--bg);
+  border-radius: 10px;
+  padding: 0 7px;
+  margin: 0 3px 3px 0;
+  font-size: 11px;
+  cursor: pointer;
+}
+.chip:hover {
+  border-color: var(--accent);
+}
+.diff {
+  margin: 0;
+  max-height: 220px;
+  overflow: auto;
+  font-size: 11px;
+  white-space: pre-wrap;
+  background: var(--bg);
+  border-radius: 6px;
+  padding: 6px;
+}
+.diff .del {
+  color: #d32f2f;
+}
+.diff .ins {
+  color: #2e7d32;
+}
+details label.check input {
+  width: auto;
+}
+label.check {
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+  color: var(--text);
 }
 
 @media (max-width: 900px) {

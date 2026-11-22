@@ -8,7 +8,13 @@ import { readFile, mkdir } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import assert from 'node:assert/strict';
 
-const CHROME = process.env.CHROME_PATH || ['/usr/local/bin/google-chrome', '/usr/bin/google-chrome', '/usr/bin/chromium'].find(existsSync);
+const CHROME = process.env.CHROME_PATH || [
+  '/usr/local/bin/google-chrome',
+  '/usr/bin/google-chrome',
+  '/usr/bin/chromium',
+  'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+  'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
+].find(existsSync);
 const SHOTS = process.env.SCREENSHOT_DIR;
 const PNG_1PX = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==', 'base64');
 
@@ -183,8 +189,84 @@ try {
   const [chooser] = await Promise.all([page.waitForEvent('filechooser'), page.locator('#tool-merge').click()]);
   await chooser.setFiles({ name: 'extra.pdf', mimeType: 'application/pdf', buffer: ext.bytes });
   await page.waitForFunction(() => document.querySelector('#page-total').textContent === '5');
+  const historyAt = (n) => page.waitForFunction((k) => window.vpdf.state.history.length >= k, n);
+  let h = await page.evaluate(() => window.vpdf.state.history.length);
+
+  step('redact page 2 (rasterized so its text is removed)');
+  await page.locator('.mode[data-mode="comment"]').click();
+  await page.locator('.tool[data-tool="redact"]').click();
+  await page.locator('.page[data-page="1"]').scrollIntoViewIfNeeded();
+  await dragOn(1, 40, 20, 500, 120);
+  assert.equal(await page.locator('.annot-redact').count(), 1);
+  await page.locator('#btn-apply-annots').click();
+  await page.locator('.toast', { hasText: '가렸습니다' }).first().waitFor();
+  await historyAt(h + 1);
+
+  step('navigation: bookmark and attachment');
+  await page.locator('.mode[data-mode="read"]').click();
+  await page.locator('.nav-tab[data-nav="bookmarks"]').click();
+  await page.locator('#bm-add').click();
+  await page.locator('#modal-input').fill('요약 Summary');
+  await page.locator('#modal-ok').click();
+  await page.locator('#bookmarks .nav-link', { hasText: '요약 Summary' }).waitFor();
+  await page.locator('.nav-tab[data-nav="attachments"]').click();
+  const [attChooser] = await Promise.all([page.waitForEvent('filechooser'), page.locator('#att-add').click()]);
+  await attChooser.setFiles({ name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('attached') });
+  await page.locator('#attachments .nav-link', { hasText: 'notes.txt' }).waitFor();
+  await shot('07-navigation');
+
+  step('tools: header/footer with Bates, crop, document check, compare, sanitize');
+  await page.locator('.mode[data-mode="tools"]').click();
+  h = await page.evaluate(() => window.vpdf.state.history.length);
+  await page.locator('summary', { hasText: '베이츠' }).click();
+  await page.locator('#hf-prefix').fill('VP');
+  await page.locator('#tool-header-footer').click();
+  await historyAt(h + 1);
+  await page.locator('summary', { hasText: '페이지 자르기' }).click();
+  await page.locator('#crop-range').fill('1');
+  await page.locator('#tool-crop').click();
+  await historyAt(h + 2);
+  await page.locator('summary', { hasText: '문서 점검' }).click();
+  await page.locator('#tool-inspect').click();
+  await page.locator('#inspect-result', { hasText: '단어' }).waitFor();
+  await page.locator('summary', { hasText: 'PDF 비교' }).click();
+  const [cmpChooser] = await Promise.all([page.waitForEvent('filechooser'), page.locator('#tool-compare').click()]);
+  await cmpChooser.setFiles({ name: 'extra.pdf', mimeType: 'application/pdf', buffer: ext.bytes });
+  await page.locator('#compare-result', { hasText: '페이지가 다릅니다' }).waitFor();
+  const report = await catchDownload(() => page.locator('#compare-result .btn').click());
+  assert.match(report.bytes.toString('utf8'), /Changed pages: \d+/);
+  await shot('08-tools-new');
+  await page.locator('summary', { hasText: '숨은 정보 제거' }).click();
+  await page.locator('#san-att').uncheck();
+  await page.locator('#tool-sanitize').click();
+  await historyAt(h + 3);
+
+  step('dark theme');
+  await page.locator('#theme-select').selectOption('dark-blue');
+  assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), 'dark');
+  await page.locator('.mode[data-mode="read"]').click();
+  await page.locator('.nav-tab[data-nav="thumbs"]').click();
+  await page.locator('.thumb[data-page="1"] img[src^="data:"]').waitFor();
+  await shot('09-dark');
+
+  step('save and verify redaction, bookmarks, attachments, Bates, crop, sanitize');
+  const saved2 = await catchDownload(() => page.locator('#btn-save').click());
+  const t2 = await texts(saved2.bytes);
+  assert.doesNotMatch(t2[1], /Chapter|Lorem/, 'redacted page has no original text');
+  assert.match(t2[1], /VP000002/);
+  assert.match(t2[4], /VP000005/);
+  const js2 = await pdfjs.getDocument({ data: new Uint8Array(saved2.bytes), verbosity: 0 }).promise;
+  assert.equal((await js2.getOutline())[0].title, '요약 Summary');
+  assert.equal(Object.values(await js2.getAttachments())[0].filename, 'notes.txt');
+  await js2.destroy();
+  const doc2 = await PDFDocument.load(saved2.bytes);
+  assert.equal(doc2.getTitle(), undefined, 'metadata removed');
+  const crop = doc2.getPage(0).getCropBox();
+  const media = doc2.getPage(0).getMediaBox();
+  assert.equal(Math.round(crop.width), Math.round(media.width - 72));
 
   step('images to PDF');
+  await page.locator('.mode[data-mode="tools"]').click();
   page.once('dialog', (d) => d.accept());
   const [imgChooser] = await Promise.all([page.waitForEvent('filechooser'), page.locator('#tool-from-images').click()]);
   await imgChooser.setFiles([
