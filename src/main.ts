@@ -1357,6 +1357,23 @@ setMode('read', true);
 declare global {
   interface Window {
     vpdf: { state: typeof state; openNew: typeof openNew };
+    /** Present only in the Electron desktop build (see electron/preload.cjs). */
+    vpdfDesktop?: {
+      onOpenFile(cb: (file: { name: string; data: Uint8Array }) => void): void;
+      ready(): void;
+    };
   }
 }
 window.vpdf = { state, openNew };
+
+if (window.vpdfDesktop) {
+  window.vpdfDesktop.onOpenFile(async (file) => {
+    if (!confirmDiscard()) return;
+    try {
+      await busy(() => openNew(new Uint8Array(file.data), file.name));
+    } catch (e) {
+      toast(errorMessage(e), 'error');
+    }
+  });
+  window.vpdfDesktop.ready();
+}

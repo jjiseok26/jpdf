@@ -2,8 +2,10 @@
   "name": "vpdf",
   "version": "0.1.0",
   "private": true,
-  "description": "vPDF - a lightweight, browser-based PDF viewer / annotator / organizer / converter inspired by UPDF",
+  "description": "vPDF - a lightweight PDF viewer / annotator / organizer / converter inspired by UPDF",
+  "author": "vPDF",
   "type": "module",
+  "main": "electron/main.cjs",
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
@@ -11,6 +13,9 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:e2e": "node tests/e2e/smoke.mjs",
+    "desktop": "npm run build && electron .",
+    "dist:win": "npm run build && electron-builder --win",
+    "test:desktop": "node tests/e2e/desktop.mjs",
     "postinstall": "node scripts/copy-pdfjs-assets.mjs",
     "predev": "node scripts/copy-pdfjs-assets.mjs",
     "prebuild": "node scripts/copy-pdfjs-assets.mjs",
@@ -21,12 +26,47 @@
     "url": "git+https://github.com/simhc031370/vibe.git"
   },
   "license": "MIT",
-  "dependencies": {
-    "pdf-lib": "^1.17.1",
-    "pdfjs-dist": "^4.10.38"
+  "build": {
+    "appId": "com.vpdf.desktop",
+    "productName": "vPDF",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**/*",
+      "electron/**/*"
+    ],
+    "fileAssociations": [
+      {
+        "ext": "pdf",
+        "name": "PDF Document",
+        "description": "PDF Document",
+        "role": "Editor"
+      }
+    ],
+    "win": {
+      "icon": "build/icon.png",
+      "target": [
+        "portable",
+        "nsis"
+      ]
+    },
+    "portable": {
+      "artifactName": "vPDF-${version}-portable.exe"
+    },
+    "nsis": {
+      "artifactName": "vPDF-Setup-${version}.exe",
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true
+    }
   },
   "devDependencies": {
     "@types/node": "^26.6.6",
+    "electron": "^45.4.1",
+    "electron-builder": "^26.18.0",
+    "pdf-lib": "^1.17.1",
+    "pdfjs-dist": "^4.10.38",
     "playwright-core": "^1.65.1",
     "typescript": "^7.0.2",
     "vite": "^8.3.8",
