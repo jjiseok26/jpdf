@@ -122,6 +122,35 @@ try {
   await page.keyboard.press('Control+y');
   assert.equal(await pending(), '대기 중 6개');
 
+  step('print pages 1 and 3 with pending annotations (Ctrl+P, print-to-PDF)');
+  await page.evaluate(() => (window.print = () => (window.__printed = (window.__printed ?? 0) + 1)));
+  await page.keyboard.press('Control+p');
+  assert.equal(await page.locator('#modal-input').inputValue(), '1-3');
+  await page.locator('#modal-input').fill('1, 3');
+  await page.locator('#modal-ok').click();
+  await page.waitForFunction(() => window.__printed === 1);
+  assert.equal(await page.locator('#print-root img').count(), 2);
+  const penPixels = await page.locator('#print-root img').first().evaluate((img) => {
+    const c = document.createElement('canvas');
+    c.width = img.naturalWidth;
+    c.height = img.naturalHeight;
+    const g = c.getContext('2d');
+    g.drawImage(img, 0, 0);
+    const d = g.getImageData(0, 0, c.width, c.height).data;
+    let n = 0;
+    for (let i = 0; i < d.length; i += 4) if (Math.abs(d[i] - 30) < 30 && Math.abs(d[i + 1] - 64) < 30 && Math.abs(d[i + 2] - 175) < 30) n++;
+    return n;
+  });
+  assert.ok(penPixels > 50, `pen stroke is printed (${penPixels} px)`);
+  const printed = await page.pdf({ preferCSSPageSize: true, printBackground: true });
+  const printedDoc = await PDFDocument.load(printed);
+  assert.equal(printedDoc.getPageCount(), 2, 'print output has exactly the selected pages');
+  assert.equal(Math.round(printedDoc.getPage(0).getWidth()), 595, 'A4 page size from @page');
+  await shot('04b-print-preview');
+  await page.evaluate(() => window.dispatchEvent(new Event('afterprint')));
+  assert.equal(await page.locator('#print-root img').count(), 0);
+  assert.equal(await pending(), '대기 중 6개', 'printing does not apply annotations');
+
   step('apply annotations');
   await page.locator('#btn-apply-annots').click();
   await page.waitForFunction(() => document.querySelector('#pending-count').textContent === '' && document.querySelector('.page[data-rendered="1"]'));

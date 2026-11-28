@@ -6,7 +6,7 @@ import * as ops from './core/pdf-ops';
 import { extractPageTexts, searchTexts, textsToTxt, inspectDocument, compareTexts, diffReport } from './core/text';
 import { t, applyI18n, getLang, setLang } from './ui/i18n';
 import { rasterizeText, rasterizeWatermark, imageFileToPng, canvasToBytes } from './ui/raster';
-import { $, toast, busy, askText, download, readFile, formatBytes, errorMessage, svgEl } from './ui/dom';
+import { $, toast, busy, askText, askTextWithAlt, download, readFile, formatBytes, errorMessage, svgEl } from './ui/dom';
 import './styles.css';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = workerUrl;
@@ -227,6 +227,7 @@ async function save() {
 function updateChrome() {
   const has = !!state.pdf;
   $<HTMLButtonElement>('btn-save').disabled = !has;
+  $<HTMLButtonElement>('btn-print').disabled = !has;
   $<HTMLButtonElement>('btn-undo').disabled = state.history.length === 0;
   $<HTMLButtonElement>('btn-redo').disabled = state.future.length === 0;
   $('file-name').textContent = has ? state.fileName : '';
@@ -977,6 +978,75 @@ async function exportImages(type: 'png' | 'jpg') {
   });
 }
 
+/**
+ * Render the given pages of `bytes` into #print-root (shown only in print media).
+ * Pages are images, so pending annotations and redactions print exactly as they will be saved.
+ */
+let printPngs: Uint8Array[] = [];
+let printJob = 0;
+
+async function preparePrint(bytes: Uint8Array, indices: number[]) {
+  clearPrint();
+  const root = $('print-root');
+  const doc = await loadPdf(bytes);
+  try {
+    const first = (await doc.getPage(indices[0] + 1)).getViewport({ scale: 1 });
+    $('print-page-style').textContent = `@page { size: ${first.width}pt ${first.height}pt; margin: 0; }`;
+    for (const i of indices) {
+      const png = await renderPageImage(doc, i, 2);
+      printPngs.push(png);
+      const img = new Image();
+      img.alt = `p.${i + 1}`;
+      img.src = URL.createObjectURL(new Blob([png as Uint8Array<ArrayBuffer>], { type: 'image/png' }));
+      await img.decode();
+      const sheet = document.createElement('div');
+      sheet.className = 'print-page';
+      sheet.append(img);
+      root.append(sheet);
+    }
+  } finally {
+    await doc.destroy();
+  }
+}
+
+function clearPrint() {
+  const root = $('print-root');
+  root.querySelectorAll('img').forEach((img) => URL.revokeObjectURL(img.src));
+  root.replaceChildren();
+  printPngs = [];
+}
+
+async function printDocument() {
+  if (!state.pdf) return;
+  const n = state.pdf.numPages;
+  const desktop = window.vpdfDesktop;
+  const answer = await askTextWithAlt(t('printRange', { n }), n > 1 ? `1-${n}` : '1', desktop ? t('printSavePdf') : undefined);
+  if (!answer) return;
+  await runExport(async (bytes) => {
+    await preparePrint(bytes, ops.parsePageRange(answer.text, n));
+  });
+  if (!$('print-root').childElementCount) return;
+  if (!desktop) return window.print();
+  const job = ++printJob;
+  try {
+    let toPdf = answer.alt;
+    if (!toPdf) {
+      const r = await desktop.print({ css: $('print-page-style').textContent ?? '', pages: printPngs });
+      // A newer print request replaced this one (and owns #print-root now).
+      if (job !== printJob) return;
+      toPdf = !r.ok && r.reason !== 'cancelled' && window.confirm(t('printFailed', { reason: r.reason || '?' }));
+    }
+    if (toPdf) {
+      const file = await desktop.printToPdf(`${stem()}-print.pdf`);
+      if (file) toast(t('saved', { name: file }));
+    }
+  } catch (e) {
+    toast(errorMessage(e), 'error');
+  } finally {
+    if (job === printJob) clearPrint();
+  }
+}
+
 async function getTexts(): Promise<string[]> {
   state.texts ??= await extractPageTexts(state.pdf!);
   return state.texts;
@@ -1116,6 +1186,8 @@ function wire() {
   });
 
   $('btn-save').addEventListener('click', () => void save());
+  $('btn-print').addEventListener('click', () => void printDocument());
+  if (!window.vpdfDesktop) window.addEventListener('afterprint', clearPrint);
   $('btn-undo').addEventListener('click', () => void undo());
   $('btn-redo').addEventListener('click', () => void redo());
   $('btn-zoom-in').addEventListener('click', () => zoom(1.2));
@@ -1314,6 +1386,9 @@ function wire() {
     } else if (mod && e.key.toLowerCase() === 's') {
       e.preventDefault();
       void save();
+    } else if (mod && e.key.toLowerCase() === 'p') {
+      e.preventDefault();
+      void printDocument();
     } else if (mod && e.key.toLowerCase() === 'f' && state.pdf) {
       e.preventDefault();
       $('search-input').focus();
@@ -1356,15 +1431,17 @@ setMode('read', true);
 
 declare global {
   interface Window {
-    vpdf: { state: typeof state; openNew: typeof openNew };
+    vpdf: { state: typeof state; openNew: typeof openNew; preparePrint(range: string): Promise<void> };
     /** Present only in the Electron desktop build (see electron/preload.cjs). */
     vpdfDesktop?: {
       onOpenFile(cb: (file: { name: string; data: Uint8Array }) => void): void;
       ready(): void;
+      print(job: { css: string; pages: Uint8Array[] }): Promise<{ ok: boolean; reason: string }>;
+      printToPdf(name: string): Promise<string | null>;
     };
   }
 }
-window.vpdf = { state, openNew };
+window.vpdf = { state, openNew, preparePrint: async (expr: string) => preparePrint(await flattenedBytes(), ops.parsePageRange(expr, state.pdf!.numPages)) };
 
 if (window.vpdfDesktop) {
   window.vpdfDesktop.onOpenFile(async (file) => {

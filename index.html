@@ -18,6 +18,9 @@
           <svg viewBox="0 0 24 24"><path d="M12 3v12m0 0 4-4m-4 4-4-4M4 19h16" /></svg>
           <span data-i18n="save">Save</span>
         </button>
+        <button id="btn-print" class="btn icon" data-i18n-title="print" disabled>
+          <svg viewBox="0 0 24 24"><path d="M6 9V3h12v6M6 18H4a1 1 0 0 1-1-1v-6a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v6a1 1 0 0 1-1 1h-2M6 14h12v7H6z" /></svg>
+        </button>
         <button id="btn-undo" class="btn icon" data-i18n-title="undo" disabled>
           <svg viewBox="0 0 24 24"><path d="M9 14 4 9l5-5M4 9h11a5 5 0 0 1 0 10h-3" /></svg>
         </button>
@@ -287,12 +290,15 @@
         <textarea id="modal-input" rows="3"></textarea>
         <div class="row end">
           <button type="button" class="btn" id="modal-cancel" data-i18n="cancel">Cancel</button>
+          <button type="button" class="btn hidden" id="modal-alt"></button>
           <button type="submit" class="btn primary" id="modal-ok">OK</button>
         </div>
       </form>
     </div>
     <div id="busy" class="busy hidden"><div class="spinner"></div></div>
     <div id="toasts" class="toasts"></div>
+    <div id="print-root" class="print-root"></div>
+    <style id="print-page-style"></style>
 
     <input id="file-pdf" type="file" accept="application/pdf,.pdf" hidden />
     <input id="file-merge" type="file" accept="application/pdf,.pdf" multiple hidden />

@@ -11,6 +11,7 @@ protocol.registerSchemesAsPrivileged([
 const DIST = path.join(__dirname, '..', 'dist');
 const pending = [];
 let win = null;
+let printWin = null;
 let rendererReady = false;
 
 const pdfArgs = (argv) =>
@@ -56,6 +57,7 @@ function createWindow() {
   });
   win.on('closed', () => {
     win = null;
+    printWin?.destroy();
     rendererReady = false;
   });
   void win.loadURL('app://vpdf/index.html');
@@ -76,6 +78,57 @@ if (!app.requestSingleInstanceLock()) {
   app.on('open-file', (e, file) => {
     e.preventDefault();
     sendFile(file);
+  });
+
+  // Printing blocks the printing renderer until the OS print stack answers (indefinitely on some machines
+  // with offline printers), so the pages are printed from a hidden window instead of the editor window.
+  ipcMain.handle('vpdf:print', async (_e, { css, pages }) => {
+    printWin?.destroy();
+    const dir = fs.mkdtempSync(path.join(app.getPath('temp'), 'vpdf-print-'));
+    const imgs = pages.map((png, i) => {
+      fs.writeFileSync(path.join(dir, `${i}.png`), png);
+      return `<div class="p"><img src="${i}.png"></div>`;
+    });
+    fs.writeFileSync(
+      path.join(dir, 'print.html'),
+      `<!doctype html><style>${css} html,body{margin:0}.p{width:100vw;height:100vh;display:flex;align-items:center;` +
+        `justify-content:center;break-after:page}.p:last-child{break-after:auto}img{max-width:100%;max-height:100%}</style>` +
+        imgs.join(''),
+    );
+    const pw = (printWin = new BrowserWindow({ show: false, webPreferences: { sandbox: true, javascript: false } }));
+    const done = () => {
+      if (printWin === pw) printWin = null;
+      if (!pw.isDestroyed()) pw.destroy();
+      fs.rmSync(dir, { recursive: true, force: true });
+    };
+    try {
+      await pw.loadFile(path.join(dir, 'print.html'));
+    } catch (err) {
+      done();
+      return { ok: false, reason: String(err) };
+    }
+    return new Promise((resolve) => {
+      pw.once('closed', () => resolve({ ok: false, reason: 'cancelled' }));
+      pw.webContents.print({ silent: false, printBackground: true }, (ok, reason) => {
+        resolve({ ok, reason: reason || '' });
+        done();
+      });
+    });
+  });
+  ipcMain.handle('vpdf:print-to-pdf', async (e, name) => {
+    const pdf = await e.sender.printToPDF({ preferCSSPageSize: true, printBackground: true });
+    // Automated tests set VPDF_PRINT_PDF_DIR because the native save dialog can't be driven over CDP.
+    let file = process.env.VPDF_PRINT_PDF_DIR && path.join(process.env.VPDF_PRINT_PDF_DIR, name);
+    if (!file) {
+      const r = await dialog.showSaveDialog(BrowserWindow.fromWebContents(e.sender), {
+        defaultPath: path.join(app.getPath('documents'), name),
+        filters: [{ name: 'PDF', extensions: ['pdf'] }],
+      });
+      if (r.canceled || !r.filePath) return null;
+      file = r.filePath;
+    }
+    fs.writeFileSync(file, pdf);
+    return file;
   });
 
   ipcMain.on('vpdf:ready', () => {

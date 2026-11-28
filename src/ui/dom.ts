@@ -27,28 +27,39 @@ export async function busy<T>(fn: () => Promise<T>): Promise<T> {
   }
 }
 
-export function askText(title: string, initial = ''): Promise<string | null> {
+export async function askText(title: string, initial = ''): Promise<string | null> {
+  return (await askTextWithAlt(title, initial))?.text ?? null;
+}
+
+/** Like askText, with an optional second action button; `alt` tells which button was used. */
+export function askTextWithAlt(title: string, initial = '', altLabel?: string): Promise<{ text: string; alt: boolean } | null> {
   const modal = $('modal');
   const form = $<HTMLFormElement>('modal-form');
   const input = $<HTMLTextAreaElement>('modal-input');
+  const altBtn = $<HTMLButtonElement>('modal-alt');
   $('modal-title').textContent = title;
+  altBtn.textContent = altLabel ?? '';
+  altBtn.classList.toggle('hidden', !altLabel);
   input.value = initial;
   modal.classList.remove('hidden');
   input.focus();
   input.select();
   return new Promise((resolve) => {
-    const close = (v: string | null) => {
+    const close = (v: { text: string; alt: boolean } | null) => {
       modal.classList.add('hidden');
       form.removeEventListener('submit', onSubmit);
       $('modal-cancel').removeEventListener('click', onCancel);
+      altBtn.removeEventListener('click', onAlt);
       input.removeEventListener('keydown', onKey);
       resolve(v);
     };
+    const value = () => input.value.replace(/\s+$/, '');
     const onSubmit = (e: Event) => {
       e.preventDefault();
-      const v = input.value.replace(/\s+$/, '');
-      close(v ? v : null);
+      close(value() ? { text: value(), alt: false } : null);
     };
+    const onAlt = () => close(value() ? { text: value(), alt: true } : null);
+    altBtn.addEventListener('click', onAlt);
     const onCancel = () => close(null);
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') close(null);
