@@ -1,9 +1,9 @@
 {
-  "name": "vpdf",
+  "name": "jpdf",
   "version": "0.1.0",
   "private": true,
-  "description": "vPDF - a lightweight PDF viewer / annotator / organizer / converter inspired by UPDF",
-  "author": "vPDF",
+  "description": "jPDF - a lightweight PDF viewer / annotator / organizer / converter inspired by UPDF",
+  "author": "jPDF",
   "type": "module",
   "main": "electron/main.cjs",
   "scripts": {
@@ -27,8 +27,8 @@
   },
   "license": "MIT",
   "build": {
-    "appId": "com.vpdf.desktop",
-    "productName": "vPDF",
+    "appId": "com.jpdf.desktop",
+    "productName": "jPDF",
     "directories": {
       "output": "release"
     },
@@ -39,8 +39,8 @@
     "fileAssociations": [
       {
         "ext": "pdf",
-        "name": "PDF Document",
-        "description": "PDF Document",
+        "name": "jPDF PDF Document",
+        "description": "jPDF PDF Document",
         "role": "Editor"
       }
     ],
@@ -52,13 +52,14 @@
       ]
     },
     "portable": {
-      "artifactName": "vPDF-${version}-portable.exe"
+      "artifactName": "jPDF-${version}-portable.exe"
     },
     "nsis": {
-      "artifactName": "vPDF-Setup-${version}.exe",
+      "artifactName": "jPDF-Setup-${version}.exe",
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
-      "createDesktopShortcut": true
+      "createDesktopShortcut": true,
+      "shortcutName": "jPDF"
     }
   },
   "devDependencies": {

@@ -1,6 +1,6 @@
-// Desktop smoke test: launches the packaged vPDF.exe with a PDF argument (like "Open with")
+// Desktop smoke test: launches the packaged jPDF.exe with a PDF argument (like "Open with")
 // and checks over CDP that the document is rendered offline.
-// Usage: node tests/e2e/desktop.mjs [path\to\vPDF.exe]   (SCREENSHOT_DIR saves a screenshot)
+// Usage: node tests/e2e/desktop.mjs [path\to\jPDF.exe]   (SCREENSHOT_DIR saves a screenshot)
 import { spawn, execFileSync } from 'node:child_process';
 import { writeFile, readFile, mkdtemp } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
@@ -10,9 +10,9 @@ import assert from 'node:assert/strict';
 import { chromium } from 'playwright-core';
 import { PDFDocument, StandardFonts } from 'pdf-lib';
 
-const exe = process.argv[2] || 'release/win-unpacked/vPDF.exe';
+const exe = process.argv[2] || 'release/win-unpacked/jPDF.exe';
 
-/** Visible top-level dialog windows (class #32770) owned by vPDF processes, as "title" strings; `close` dismisses them. */
+/** Visible top-level dialog windows (class #32770) owned by jPDF processes, as "title" strings; `close` dismisses them. */
 function findPrintDialog(close = false) {
   const ps = `
 Add-Type @'
@@ -27,7 +27,7 @@ public static class W {
   [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
 }
 '@
-$ids = @(Get-Process vPDF -ErrorAction SilentlyContinue | ForEach-Object Id)
+$ids = @(Get-Process jPDF -ErrorAction SilentlyContinue | ForEach-Object Id)
 $out = @()
 [W]::EnumWindows({ param($h, $l)
   $p = 0; [void][W]::GetWindowThreadProcessId($h, [ref]$p)
@@ -44,7 +44,7 @@ $out -join '|'`;
   return execFileSync('powershell', ['-NoProfile', '-Command', ps], { encoding: 'utf8' }).trim();
 }
 const port = 9333;
-const dir = await mkdtemp(join(tmpdir(), 'vpdf-desktop-'));
+const dir = await mkdtemp(join(tmpdir(), 'jpdf-desktop-'));
 const pdfPath = join(dir, 'desktop-test.pdf');
 
 const doc = await PDFDocument.create();
@@ -52,7 +52,7 @@ const font = await doc.embedFont(StandardFonts.Helvetica);
 for (const label of ['Desktop page one', 'Desktop page two']) doc.addPage([400, 500]).drawText(label, { x: 40, y: 400, size: 20, font });
 await writeFile(pdfPath, await doc.save());
 
-const proc = spawn(exe, [`--remote-debugging-port=${port}`, pdfPath], { stdio: 'ignore', env: { ...process.env, VPDF_PRINT_PDF_DIR: dir } });
+const proc = spawn(exe, [`--remote-debugging-port=${port}`, pdfPath], { stdio: 'ignore', env: { ...process.env, JPDF_PRINT_PDF_DIR: dir } });
 let browser;
 try {
   for (let i = 0; i < 60 && !browser; i++) {
@@ -68,13 +68,13 @@ try {
   await page.waitForFunction(() => document.querySelector('#page-total')?.textContent === '2', null, { timeout: 20000 });
   await page.locator('.page[data-page="0"][data-rendered="1"]').waitFor();
   assert.equal(await page.locator('#file-name').innerText(), 'desktop-test.pdf');
-  assert.equal(await page.evaluate(() => typeof window.vpdfDesktop), 'object');
+  assert.equal(await page.evaluate(() => typeof window.jpdfDesktop), 'object');
   await page.locator('#search-input').fill('page two');
   await page.locator('.hit').first().waitFor();
   if (process.env.SCREENSHOT_DIR) await page.screenshot({ path: join(process.env.SCREENSHOT_DIR, 'desktop.png') });
 
   // Print sheets (Electron's remote CDP has no Page.printToPDF; the browser E2E checks the PDF output).
-  await page.evaluate(() => window.vpdf.preparePrint('2'));
+  await page.evaluate(() => window.jpdf.preparePrint('2'));
   const sheets = await page.evaluate(() => ({
     images: [...document.querySelectorAll('#print-root img')].map((i) => [i.alt, i.naturalWidth, i.naturalHeight]),
     pageCss: document.querySelector('#print-page-style').textContent,

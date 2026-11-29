@@ -754,7 +754,7 @@ function applyTheme(value: string) {
   const [mode, accent] = value.split('-');
   document.documentElement.dataset.theme = mode;
   document.documentElement.dataset.accent = accent;
-  localStorage.setItem('vpdf.theme', value);
+  localStorage.setItem('jpdf.theme', value);
   $<HTMLSelectElement>('theme-select').value = value;
 }
 
@@ -1019,7 +1019,7 @@ function clearPrint() {
 async function printDocument() {
   if (!state.pdf) return;
   const n = state.pdf.numPages;
-  const desktop = window.vpdfDesktop;
+  const desktop = window.jpdfDesktop;
   const answer = await askTextWithAlt(t('printRange', { n }), n > 1 ? `1-${n}` : '1', desktop ? t('printSavePdf') : undefined);
   if (!answer) return;
   await runExport(async (bytes) => {
@@ -1109,8 +1109,8 @@ async function runSearch() {
 
 async function makeSample(): Promise<Uint8Array> {
   const doc = await PDFDocument.create();
-  doc.setTitle('vPDF sample');
-  doc.setAuthor('vPDF');
+  doc.setTitle('jPDF sample');
+  doc.setAuthor('jPDF');
   const font = await doc.embedFont(StandardFonts.Helvetica);
   const bold = await doc.embedFont(StandardFonts.HelveticaBold);
   const lorem =
@@ -1123,7 +1123,7 @@ async function makeSample(): Promise<Uint8Array> {
     page.drawText(`Chapter ${p + 1}`, { x: 50, y: height - 58, size: 28, font: bold, color: rgb(1, 1, 1) });
     let y = height - 140;
     for (let para = 0; para < 6; para++) {
-      const words = `${para === 1 ? 'Important: vPDF can search this sentence. ' : ''}${lorem}`.split(' ');
+      const words = `${para === 1 ? 'Important: jPDF can search this sentence. ' : ''}${lorem}`.split(' ');
       let line = '';
       for (const w of words) {
         const next = line ? `${line} ${w}` : w;
@@ -1159,7 +1159,7 @@ function wire() {
     fileInput.value = '';
   });
   $('welcome-sample').addEventListener('click', async () => {
-    await busy(async () => openNew(await makeSample(), 'vpdf-sample.pdf'));
+    await busy(async () => openNew(await makeSample(), 'jpdf-sample.pdf'));
   });
   $('welcome-images').addEventListener('click', () => imagesInput.click());
   $('tool-from-images').addEventListener('click', () => imagesInput.click());
@@ -1187,7 +1187,7 @@ function wire() {
 
   $('btn-save').addEventListener('click', () => void save());
   $('btn-print').addEventListener('click', () => void printDocument());
-  if (!window.vpdfDesktop) window.addEventListener('afterprint', clearPrint);
+  if (!window.jpdfDesktop) window.addEventListener('afterprint', clearPrint);
   $('btn-undo').addEventListener('click', () => void undo());
   $('btn-redo').addEventListener('click', () => void redo());
   $('btn-zoom-in').addEventListener('click', () => zoom(1.2));
@@ -1424,16 +1424,16 @@ function wire() {
 
 applyI18n();
 setLang(getLang());
-applyTheme(localStorage.getItem('vpdf.theme') || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark-purple' : 'light-purple'));
+applyTheme(localStorage.getItem('jpdf.theme') || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark-purple' : 'light-purple'));
 wire();
 updateChrome();
 setMode('read', true);
 
 declare global {
   interface Window {
-    vpdf: { state: typeof state; openNew: typeof openNew; preparePrint(range: string): Promise<void> };
+    jpdf: { state: typeof state; openNew: typeof openNew; preparePrint(range: string): Promise<void> };
     /** Present only in the Electron desktop build (see electron/preload.cjs). */
-    vpdfDesktop?: {
+    jpdfDesktop?: {
       onOpenFile(cb: (file: { name: string; data: Uint8Array }) => void): void;
       ready(): void;
       print(job: { css: string; pages: Uint8Array[] }): Promise<{ ok: boolean; reason: string }>;
@@ -1441,10 +1441,10 @@ declare global {
     };
   }
 }
-window.vpdf = { state, openNew, preparePrint: async (expr: string) => preparePrint(await flattenedBytes(), ops.parsePageRange(expr, state.pdf!.numPages)) };
+window.jpdf = { state, openNew, preparePrint: async (expr: string) => preparePrint(await flattenedBytes(), ops.parsePageRange(expr, state.pdf!.numPages)) };
 
-if (window.vpdfDesktop) {
-  window.vpdfDesktop.onOpenFile(async (file) => {
+if (window.jpdfDesktop) {
+  window.jpdfDesktop.onOpenFile(async (file) => {
     if (!confirmDiscard()) return;
     try {
       await busy(() => openNew(new Uint8Array(file.data), file.name));
@@ -1452,5 +1452,5 @@ if (window.vpdfDesktop) {
       toast(errorMessage(e), 'error');
     }
   });
-  window.vpdfDesktop.ready();
+  window.jpdfDesktop.ready();
 }

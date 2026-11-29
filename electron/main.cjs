@@ -20,9 +20,9 @@ const pdfArgs = (argv) =>
 function sendFile(file) {
   if (!win || !rendererReady) return pending.push(file);
   try {
-    win.webContents.send('vpdf:open', { name: path.basename(file), data: fs.readFileSync(file) });
+    win.webContents.send('jpdf:open', { name: path.basename(file), data: fs.readFileSync(file) });
   } catch (e) {
-    dialog.showErrorBox('vPDF', String(e));
+    dialog.showErrorBox('jPDF', String(e));
   }
 }
 
@@ -32,7 +32,7 @@ function createWindow() {
     height: 900,
     minWidth: 900,
     minHeight: 600,
-    title: 'vPDF',
+    title: 'jPDF',
     backgroundColor: '#f4f4f7',
     show: false,
     webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, sandbox: true },
@@ -60,7 +60,7 @@ function createWindow() {
     printWin?.destroy();
     rendererReady = false;
   });
-  void win.loadURL('app://vpdf/index.html');
+  void win.loadURL('app://jpdf/index.html');
 }
 
 if (!app.requestSingleInstanceLock()) {
@@ -82,9 +82,9 @@ if (!app.requestSingleInstanceLock()) {
 
   // Printing blocks the printing renderer until the OS print stack answers (indefinitely on some machines
   // with offline printers), so the pages are printed from a hidden window instead of the editor window.
-  ipcMain.handle('vpdf:print', async (_e, { css, pages }) => {
+  ipcMain.handle('jpdf:print', async (_e, { css, pages }) => {
     printWin?.destroy();
-    const dir = fs.mkdtempSync(path.join(app.getPath('temp'), 'vpdf-print-'));
+    const dir = fs.mkdtempSync(path.join(app.getPath('temp'), 'jpdf-print-'));
     const imgs = pages.map((png, i) => {
       fs.writeFileSync(path.join(dir, `${i}.png`), png);
       return `<div class="p"><img src="${i}.png"></div>`;
@@ -115,10 +115,10 @@ if (!app.requestSingleInstanceLock()) {
       });
     });
   });
-  ipcMain.handle('vpdf:print-to-pdf', async (e, name) => {
+  ipcMain.handle('jpdf:print-to-pdf', async (e, name) => {
     const pdf = await e.sender.printToPDF({ preferCSSPageSize: true, printBackground: true });
-    // Automated tests set VPDF_PRINT_PDF_DIR because the native save dialog can't be driven over CDP.
-    let file = process.env.VPDF_PRINT_PDF_DIR && path.join(process.env.VPDF_PRINT_PDF_DIR, name);
+    // Automated tests set JPDF_PRINT_PDF_DIR because the native save dialog can't be driven over CDP.
+    let file = process.env.JPDF_PRINT_PDF_DIR && path.join(process.env.JPDF_PRINT_PDF_DIR, name);
     if (!file) {
       const r = await dialog.showSaveDialog(BrowserWindow.fromWebContents(e.sender), {
         defaultPath: path.join(app.getPath('documents'), name),
@@ -131,7 +131,7 @@ if (!app.requestSingleInstanceLock()) {
     return file;
   });
 
-  ipcMain.on('vpdf:ready', () => {
+  ipcMain.on('jpdf:ready', () => {
     rendererReady = true;
     pending.splice(0).forEach(sendFile);
   });

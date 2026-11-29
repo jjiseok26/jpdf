@@ -103,7 +103,7 @@ try {
   await page.locator('.tool[data-tool="ink"]').click();
   await dragOn(0, 400, 600, 600, 700);
   await page.locator('.tool[data-tool="text"]').click();
-  await clickWithText(0, 450, 140, 'Hello vPDF');
+  await clickWithText(0, 450, 140, 'Hello jPDF');
   await page.locator('.tool[data-tool="note"]').click();
   await clickWithText(0, 700, 20, '검토해 주세요');
   await page.locator('.tool[data-tool="stamp"]').click();
@@ -165,7 +165,7 @@ try {
   await page.locator('.org-card').nth(2).dragTo(page.locator('.org-card').nth(1));
   await shot('05-organize');
   await page.locator('#org-apply').click();
-  await page.waitForFunction(() => document.querySelector('#page-total').textContent === '3' && window.vpdf.state.history.length >= 2);
+  await page.waitForFunction(() => document.querySelector('#page-total').textContent === '3' && window.jpdf.state.history.length >= 2);
 
   step('tools: watermark (Korean, rasterized), page numbers, metadata');
   await page.locator('.mode[data-mode="tools"]').click();
@@ -176,9 +176,9 @@ try {
   await page.locator('summary', { hasText: '페이지 번호' }).click();
   await page.locator('#tool-page-numbers').click();
   await page.locator('summary', { hasText: '문서 속성' }).click();
-  await page.locator('#meta-title').fill('vPDF 테스트');
+  await page.locator('#meta-title').fill('jPDF 테스트');
   await page.locator('#tool-metadata').click();
-  await page.waitForFunction(() => window.vpdf.state.history.length >= 5);
+  await page.waitForFunction(() => window.jpdf.state.history.length >= 5);
   await shot('06-tools');
 
   step('exports: txt, png, extract, split');
@@ -188,7 +188,7 @@ try {
   assert.match(txt.bytes.toString('utf8'), /===== Page 1 =====/);
   await page.locator('#img-range').fill('1');
   const png = await catchDownload(() => page.locator('#tool-to-png').click());
-  assert.equal(png.name, 'vpdf-sample-p1.png');
+  assert.equal(png.name, 'jpdf-sample-p1.png');
   assert.equal(png.bytes.subarray(1, 4).toString(), 'PNG');
   await page.locator('summary', { hasText: '분할 / 추출' }).click();
   await page.locator('#extract-range').fill('2-3');
@@ -200,15 +200,15 @@ try {
 
   step('save and verify the output PDF');
   const saved = await catchDownload(() => page.locator('#btn-save').click());
-  assert.equal(saved.name, 'vpdf-sample.pdf');
+  assert.equal(saved.name, 'jpdf-sample.pdf');
   const doc = await PDFDocument.load(saved.bytes);
   assert.equal(doc.getPageCount(), 3);
-  assert.equal(doc.getTitle(), 'vPDF 테스트');
+  assert.equal(doc.getTitle(), 'jPDF 테스트');
   assert.equal(doc.getPage(0).getRotation().angle, 90);
   const notes = doc.getPage(0).node.lookup(PDFName.of('Annots'), PDFArray);
   assert.equal(notes.size(), 1);
   const t = await texts(saved.bytes);
-  assert.match(t[0], /Hello vPDF/);
+  assert.match(t[0], /Hello jPDF/);
   assert.match(t[0], /Chapter 1/);
   assert.match(t[1], /Chapter 2/, 'dragged page 2 into second slot');
   assert.match(t[2].trim(), /^3 \/ 3$/, 'last page is the inserted blank with only a page number');
@@ -218,8 +218,8 @@ try {
   const [chooser] = await Promise.all([page.waitForEvent('filechooser'), page.locator('#tool-merge').click()]);
   await chooser.setFiles({ name: 'extra.pdf', mimeType: 'application/pdf', buffer: ext.bytes });
   await page.waitForFunction(() => document.querySelector('#page-total').textContent === '5');
-  const historyAt = (n) => page.waitForFunction((k) => window.vpdf.state.history.length >= k, n);
-  let h = await page.evaluate(() => window.vpdf.state.history.length);
+  const historyAt = (n) => page.waitForFunction((k) => window.jpdf.state.history.length >= k, n);
+  let h = await page.evaluate(() => window.jpdf.state.history.length);
 
   step('redact page 2 (rasterized so its text is removed)');
   await page.locator('.mode[data-mode="comment"]').click();
@@ -246,7 +246,7 @@ try {
 
   step('tools: header/footer with Bates, crop, document check, compare, sanitize');
   await page.locator('.mode[data-mode="tools"]').click();
-  h = await page.evaluate(() => window.vpdf.state.history.length);
+  h = await page.evaluate(() => window.jpdf.state.history.length);
   await page.locator('summary', { hasText: '베이츠' }).click();
   await page.locator('#hf-prefix').fill('VP');
   await page.locator('#tool-header-footer').click();

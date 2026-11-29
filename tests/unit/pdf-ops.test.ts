@@ -137,7 +137,7 @@ describe('conversion and metadata', () => {
     expect(meta.title).toBe('보고서 Report');
     expect(meta.author).toBe('Kim');
     expect(meta.keywords).toEqual(['a', 'b']);
-    expect(meta.producer).toBe('vPDF');
+    expect(meta.producer).toBe('jPDF');
   });
 
   it('optimizes without losing pages or text', async () => {

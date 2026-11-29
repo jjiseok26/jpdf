@@ -290,7 +290,7 @@ const ko: Dict = {
 const dicts = { en, ko };
 export type Lang = keyof typeof dicts;
 
-let lang: Lang = (localStorage.getItem('vpdf.lang') as Lang) || (navigator.language.startsWith('ko') ? 'ko' : 'en');
+let lang: Lang = (localStorage.getItem('jpdf.lang') as Lang) || (navigator.language.startsWith('ko') ? 'ko' : 'en');
 
 export function getLang(): Lang {
   return lang;
@@ -298,7 +298,7 @@ export function getLang(): Lang {
 
 export function setLang(l: Lang) {
   lang = l;
-  localStorage.setItem('vpdf.lang', l);
+  localStorage.setItem('jpdf.lang', l);
   document.documentElement.lang = l;
   applyI18n();
 }

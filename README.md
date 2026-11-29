@@ -1,4 +1,4 @@
-# vPDF
+# jPDF
 
 UPDF에서 영감을 받은 브라우저용 PDF 도구입니다. 읽기, 주석, 페이지 구성, 변환을 지원하며 모든 처리는 로컬에서 합니다.
 A lightweight, browser-based PDF reader, annotator, organizer and converter inspired by UPDF. Everything runs locally.
@@ -26,12 +26,12 @@ npm run build      # dist/ (정적 호스팅 가능)
 
 ```bash
 npm run desktop     # 빌드 후 Electron 창으로 실행
-npm run dist:win    # release/vPDF-<버전>-portable.exe (설치 없이 실행), release/vPDF-Setup-<버전>.exe (설치 프로그램)
-npm run test:desktop  # 패키징된 release/win-unpacked/vPDF.exe로 PDF를 열어 렌더링·인쇄 확인
+npm run dist:win    # release/jPDF-<버전>-portable.exe (설치 없이 실행), release/jPDF-Setup-<버전>.exe (설치 프로그램)
+npm run test:desktop  # 패키징된 release/win-unpacked/jPDF.exe로 PDF를 열어 렌더링·인쇄 확인
 ```
 
 - 인터넷 없이 동작합니다. 앱 파일은 `app://` 프로토콜로 로컬에서 읽습니다.
-- 설치 프로그램은 `.pdf` 파일 연결을 등록하므로 탐색기에서 "연결 프로그램 → vPDF"로 열 수 있습니다. 포터블 실행 파일에 PDF를 끌어 놓아도 열립니다.
+- 설치 프로그램은 `.pdf` 파일 연결을 등록하므로 탐색기에서 "연결 프로그램 → jPDF"로 열 수 있습니다. 포터블 실행 파일에 PDF를 끌어 놓아도 열립니다.
 - 코드 서명을 하지 않았기 때문에 처음 실행할 때 Windows SmartScreen 경고가 나올 수 있습니다("추가 정보 → 실행").
 
 ## 테스트

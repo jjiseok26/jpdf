@@ -294,7 +294,7 @@ export async function setMetadata(bytes: Bytes, meta: DocMetadata): Promise<Byte
   if (meta.subject !== undefined) doc.setSubject(meta.subject);
   if (meta.keywords !== undefined) doc.setKeywords(meta.keywords);
   if (meta.creator !== undefined) doc.setCreator(meta.creator);
-  doc.setProducer(meta.producer ?? 'vPDF');
+  doc.setProducer(meta.producer ?? 'jPDF');
   doc.setModificationDate(new Date());
   return doc.save();
 }
@@ -333,7 +333,7 @@ function addTextNote(doc: PDFDocument, page: PDFPage, a: Extract<Annotation, { t
     Subtype: 'Text',
     Rect: [a.x, a.y - 20, a.x + 20, a.y],
     Contents: PDFHexString.fromText(a.text),
-    T: PDFString.of('vPDF'),
+    T: PDFString.of('jPDF'),
     Name: 'Comment',
     C: [c.red, c.green, c.blue],
     F: 4,
@@ -617,7 +617,7 @@ export async function sanitize(bytes: Bytes, opts: SanitizeOptions = { metadata:
     cat.delete(PDFName.of('Metadata'));
     const info = doc.context.trailerInfo.Info;
     if (info) doc.context.assign(info as PDFRef, doc.context.obj({}));
-    doc.setProducer('vPDF');
+    doc.setProducer('jPDF');
   }
   const names = cat.lookupMaybe(PDFName.of('Names'), PDFDict);
   if (opts.attachments) names?.delete(PDFName.of('EmbeddedFiles'));
