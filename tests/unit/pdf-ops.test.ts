@@ -24,8 +24,9 @@ import {
   addHeaderFooter,
   replacePagesWithImages,
   sanitize,
+  replaceText,
 } from '../../src/core/pdf-ops';
-import { extractPageTexts, searchTexts, textsToTxt, inspectDocument, compareTexts, diffLines, diffReport } from '../../src/core/text';
+import { extractPageTexts, searchTexts, textsToTxt, inspectDocument, compareTexts, diffLines, diffReport, textRunsFromItems } from '../../src/core/text';
 
 // 1x1 red PNG
 const PNG = Uint8Array.from(
@@ -315,6 +316,70 @@ describe('inspect and compare', () => {
     const report = diffReport(diffs, 'a.pdf', 'b.pdf');
     expect(report).toContain('Changed pages: 2');
     expect(report).toContain('===== Page 2 =====\n- old line\n+ new line');
+  });
+});
+
+describe('replaceText', () => {
+  const box = { x: 20, y: 300, size: 18, rect: [20, 280, 80, 320] as [number, number, number, number] };
+  const flat = (s: string) => s.replace(/\s+/g, '');
+
+  async function twoHellos() {
+    const doc = await PDFDocument.create();
+    const font = await doc.embedFont(StandardFonts.Helvetica);
+    const page = doc.addPage([300, 400]);
+    page.drawText('Hello', { x: 20, y: 300, size: 18, font });
+    page.drawText('Hello', { x: 20, y: 260, size: 18, font });
+    page.drawText('World (ok)', { x: 40, y: 200, size: 14, font });
+    return doc.save();
+  }
+
+  it('rewrites a run in place when the new characters already exist in it', async () => {
+    const src = await twoHellos();
+    const out = await replaceText(src, { ...box, page: 0, from: 'Hello', to: 'He', occurrence: 0 });
+    expect(out.removed).toBe(true);
+    expect(flat((await texts(out.bytes))[0])).toBe('HeHelloWorld(ok)');
+    const second = await replaceText(out.bytes, { ...box, y: 260, page: 0, from: 'Hello', to: 'Hole', occurrence: 0 });
+    expect(flat((await texts(second.bytes))[0])).toBe('HeHoleWorld(ok)');
+  });
+
+  it('removes the old run and draws text the original glyphs cannot show', async () => {
+    const src = await twoHellos();
+    const out = await replaceText(src, { ...box, page: 0, from: 'World (ok)', to: 'World (yes)', occurrence: 0, x: 40, y: 200, size: 14 });
+    expect(out.removed).toBe(true);
+    const page = flat((await texts(out.bytes))[0]);
+    expect(page).toContain('World(yes)');
+    expect(page).not.toContain('World(ok)');
+  });
+
+  it('drops the old run when the replacement is not WinAnsi', async () => {
+    const src = await makePdf(['Hello']);
+    const out = await replaceText(src, { ...box, page: 0, from: 'Hello', to: '안녕', occurrence: 0, png: PNG, pngRect: [20, 280, 40, 320] });
+    expect(out.removed).toBe(true);
+    expect(flat((await texts(out.bytes))[0])).not.toContain('Hello');
+  });
+
+  it('covers the box when the source text is not in the content stream', async () => {
+    const src = await makePdf(['Hello']);
+    const out = await replaceText(src, { ...box, page: 0, from: 'Missing', to: 'Hi', occurrence: 0 });
+    expect(out.removed).toBe(false);
+    const page = flat((await texts(out.bytes))[0]);
+    expect(page).toContain('Hello');
+    expect(page).toContain('Hi');
+  });
+});
+
+describe('text runs', () => {
+  it('numbers duplicate strings and keeps PDF baseline coordinates', () => {
+    const runs = textRunsFromItems([
+      { str: 'Hello', width: 41, height: 18, transform: [18, 0, 0, 18, 20, 300] },
+      { str: ' ', transform: [12, 0, 0, 12, 0, 0] },
+      { str: 'Hello', width: 41, height: 18, transform: [18, 0, 0, 18, 20, 260] },
+    ]);
+    expect(runs.map((r) => [r.str, r.occurrence, r.x, r.y, r.size])).toEqual([
+      ['Hello', 0, 20, 300, 18],
+      ['Hello', 1, 20, 260, 18],
+    ]);
+    expect(runs[0].rect[2]).toBeCloseTo(61);
   });
 });
 

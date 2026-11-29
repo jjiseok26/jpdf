@@ -104,6 +104,50 @@ export function diffReport(diffs: PageDiff[], leftName: string, rightName: strin
   );
 }
 
+export interface TextItemLike {
+  str?: unknown;
+  width?: number;
+  height?: number;
+  transform?: number[];
+}
+
+export interface TextRun {
+  str: string;
+  /** Index of this exact string among runs on the same page, in reading order. */
+  occurrence: number;
+  /** Baseline origin in PDF user space. */
+  x: number;
+  y: number;
+  size: number;
+  rect: [number, number, number, number];
+}
+
+/**
+ * Text runs a user can click. Hit boxes assume horizontal text.
+ * ponytail: vertical or rotated runs still edit if the box is hit; tighten the box from the text matrix when a rotated file needs it.
+ */
+export function textRunsFromItems(items: object[]): TextRun[] {
+  const seen = new Map<string, number>();
+  const runs: TextRun[] = [];
+  for (const it of items as TextItemLike[]) {
+    if (typeof it.str !== 'string' || !it.str.trim() || !it.transform || it.transform.length < 6) continue;
+    const [a, b, c, d, x, y] = it.transform;
+    const size = Math.hypot(c, d) || Math.hypot(a, b) || it.height || 12;
+    const width = typeof it.width === 'number' && it.width > 0 ? it.width : size * it.str.length * 0.5;
+    const occurrence = seen.get(it.str) ?? 0;
+    seen.set(it.str, occurrence + 1);
+    runs.push({
+      str: it.str,
+      occurrence,
+      x,
+      y,
+      size,
+      rect: [x, y - size * 0.25, x + width, y + size * 0.85],
+    });
+  }
+  return runs;
+}
+
 export async function extractPageTexts(doc: PdfDocLike): Promise<string[]> {
   const out: string[] = [];
   for (let i = 1; i <= doc.numPages; i++) {

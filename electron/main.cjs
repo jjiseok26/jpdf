@@ -26,6 +26,30 @@ function sendFile(file) {
   }
 }
 
+function setupAutoUpdate() {
+  // Unpackaged `electron .` has no release feed. The desktop test sets the env var so a dialog cannot block it.
+  if (!app.isPackaged || process.env.JPDF_DISABLE_UPDATE) return;
+  const { autoUpdater } = require('electron-updater');
+  autoUpdater.autoDownload = true;
+  autoUpdater.autoInstallOnAppQuit = true;
+  autoUpdater.on('error', () => {});
+  autoUpdater.on('update-downloaded', () => {
+    const parent = win && !win.isDestroyed() ? win : undefined;
+    dialog
+      .showMessageBox(parent, {
+        type: 'info',
+        buttons: ['다시 시작 / Restart', '나중에 / Later'],
+        defaultId: 0,
+        cancelId: 1,
+        message: '새 버전이 준비되었습니다. 다시 시작해서 설치할까요?\nA new version is ready. Restart to install it?',
+      })
+      .then(({ response }) => {
+        if (response === 0) autoUpdater.quitAndInstall();
+      });
+  });
+  autoUpdater.checkForUpdates().catch(() => {});
+}
+
 function createWindow() {
   win = new BrowserWindow({
     width: 1400,
@@ -145,6 +169,7 @@ if (!app.requestSingleInstanceLock()) {
     });
     Menu.setApplicationMenu(null);
     createWindow();
+    setupAutoUpdate();
     app.on('activate', () => BrowserWindow.getAllWindows().length === 0 && createWindow());
   });
 

@@ -13,6 +13,7 @@ const en = {
   searchResults: 'Search results',
   noResults: 'No matches',
   modeRead: 'Read',
+  modeEdit: 'Edit',
   modeComment: 'Comment',
   modeOrganize: 'Organize',
   modeTools: 'Tools',
@@ -68,7 +69,7 @@ const en = {
   remove: 'Delete',
   insertBlank: 'Insert blank page after',
   blankPage: 'Blank',
-  welcomeTitle: 'Read, annotate, organize and convert PDFs',
+  welcomeTitle: 'Read, edit, annotate, organize and convert PDFs',
   welcomeSub: 'Everything runs locally in your browser. Drop a PDF here.',
   sample: 'Try a sample',
   dropHere: 'Drop files to open',
@@ -139,6 +140,10 @@ const en = {
   toolRedact: 'Redact',
   toolRedactHint: 'Black out areas. On apply, affected pages become images so the text is really removed.',
   redacted: 'Redacted {n} page(s)',
+  editHint: 'Click a text run to change it. Those characters are replaced in the file.',
+  askEdit: 'Edit text',
+  textReplaced: 'Text updated',
+  textCovered: 'This font could not be rewritten, so the new text was drawn on top. Search may still find the old characters.',
 };
 
 type Dict = typeof en;
@@ -159,6 +164,7 @@ const ko: Dict = {
   searchResults: '검색 결과',
   noResults: '일치하는 결과 없음',
   modeRead: '읽기',
+  modeEdit: '편집',
   modeComment: '주석',
   modeOrganize: '페이지 구성',
   modeTools: '도구',
@@ -214,7 +220,7 @@ const ko: Dict = {
   remove: '삭제',
   insertBlank: '뒤에 빈 페이지 삽입',
   blankPage: '빈 페이지',
-  welcomeTitle: 'PDF 읽기, 주석, 페이지 구성, 변환',
+  welcomeTitle: 'PDF 읽기, 편집, 주석, 페이지 구성, 변환',
   welcomeSub: '모든 작업은 브라우저 안에서만 처리됩니다. PDF를 여기로 끌어 놓으세요.',
   sample: '샘플 열기',
   dropHere: '파일을 놓아 열기',
@@ -285,6 +291,10 @@ const ko: Dict = {
   toolRedact: '가리기(삭제)',
   toolRedactHint: '영역을 검게 가립니다. 적용하면 해당 페이지를 이미지로 바꿔서 텍스트가 실제로 삭제됩니다.',
   redacted: '{n}개 페이지를 가렸습니다',
+  editHint: '글자 조각을 클릭해서 고칩니다. 파일 안의 해당 글자가 바뀝니다.',
+  askEdit: '글자 수정',
+  textReplaced: '글자를 수정했습니다',
+  textCovered: '이 글꼴은 내용에서 직접 지울 수 없어 새 글자를 위에 그렸습니다. 검색에 이전 글자가 남을 수 있습니다.',
 };
 
 const dicts = { en, ko };

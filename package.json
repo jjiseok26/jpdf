@@ -2,7 +2,7 @@
   "name": "jpdf",
   "version": "0.1.0",
   "private": true,
-  "description": "jPDF - a lightweight PDF viewer / annotator / organizer / converter inspired by UPDF",
+  "description": "jPDF - a local PDF reader, editor, annotator, organizer and converter",
   "author": "jPDF",
   "type": "module",
   "main": "electron/main.cjs",
@@ -14,7 +14,8 @@
     "test": "vitest run",
     "test:e2e": "node tests/e2e/smoke.mjs",
     "desktop": "npm run build && electron .",
-    "dist:win": "npm run build && electron-builder --win",
+    "dist:win": "npm run build && electron-builder --win --publish never",
+    "dist:publish": "npm run build && electron-builder --win --publish always",
     "test:desktop": "node tests/e2e/desktop.mjs",
     "postinstall": "node scripts/copy-pdfjs-assets.mjs",
     "predev": "node scripts/copy-pdfjs-assets.mjs",
@@ -23,7 +24,7 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/simhc031370/vibe.git"
+    "url": "git+https://github.com/jjiseok26/jpdf.git"
   },
   "license": "MIT",
   "build": {
@@ -31,6 +32,11 @@
     "productName": "jPDF",
     "directories": {
       "output": "release"
+    },
+    "publish": {
+      "provider": "github",
+      "owner": "jjiseok26",
+      "repo": "jpdf"
     },
     "files": [
       "dist/**/*",
@@ -72,5 +78,8 @@
     "typescript": "^7.0.2",
     "vite": "^8.3.8",
     "vitest": "^5.1.1"
+  },
+  "dependencies": {
+    "electron-updater": "^6.8.11"
   }
 }

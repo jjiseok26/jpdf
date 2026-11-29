@@ -3,7 +3,7 @@ import type { PDFDocumentProxy, PageViewport } from 'pdfjs-dist';
 import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
 import * as ops from './core/pdf-ops';
-import { extractPageTexts, searchTexts, textsToTxt, inspectDocument, compareTexts, diffReport } from './core/text';
+import { extractPageTexts, searchTexts, textsToTxt, inspectDocument, compareTexts, diffReport, textRunsFromItems, type TextRun } from './core/text';
 import { t, applyI18n, getLang, setLang } from './ui/i18n';
 import { rasterizeText, rasterizeWatermark, imageFileToPng, canvasToBytes } from './ui/raster';
 import { $, toast, busy, askText, askTextWithAlt, download, readFile, formatBytes, errorMessage, svgEl } from './ui/dom';
@@ -20,7 +20,8 @@ const loadPdf = (bytes: Uint8Array) =>
     standardFontDataUrl: `${assetBase}standard_fonts/`,
   }).promise;
 
-type Mode = 'read' | 'comment' | 'organize' | 'tools';
+type Mode = 'read' | 'edit' | 'comment' | 'organize' | 'tools';
+type EditRun = TextRun & { page: number };
 type Tool = 'none' | 'highlight' | 'rect' | 'ink' | 'text' | 'note' | 'stamp' | 'whiteout' | 'redact' | 'image' | 'eraser';
 type NavTab = 'thumbs' | 'bookmarks' | 'attachments';
 type Annot = ops.Annotation & { id: string };
@@ -59,6 +60,7 @@ const state = {
   nav: 'thumbs' as NavTab,
   bookmarks: [] as ops.Bookmark[],
   speaking: false,
+  textRuns: [] as EditRun[],
 };
 
 let nextId = 1;
@@ -250,6 +252,7 @@ function setMode(mode: Mode, silent = false) {
   $('organizer').classList.toggle('hidden', !state.pdf || !organize);
   $('organize-bar').classList.toggle('hidden', !state.pdf || !organize);
   $('comment-bar').classList.toggle('hidden', !state.pdf || mode !== 'comment');
+  $('edit-bar').classList.toggle('hidden', !state.pdf || mode !== 'edit');
   $('panel-tools').classList.toggle('hidden', mode !== 'tools');
   const searching = !!$<HTMLInputElement>('search-input').value.trim();
   $('panel-search').classList.toggle('hidden', mode === 'tools' || !searching);
@@ -257,6 +260,8 @@ function setMode(mode: Mode, silent = false) {
   document.body.dataset.mode = mode;
   document.body.dataset.tool = mode === 'comment' ? state.tool : 'none';
   if (organize && !silent) renderOrganizer();
+  if (mode === 'edit') void loadTextRuns();
+  else state.pages.forEach((p) => p.svg.querySelectorAll('.text-run').forEach((n) => n.remove()));
 }
 
 function setTool(tool: Tool) {
@@ -322,6 +327,7 @@ async function renderViewer(keepScroll: boolean) {
   redrawAllAnnots();
   viewer.scrollTop = ratio * viewer.scrollHeight;
   updateChrome();
+  if (state.mode === 'edit') void loadTextRuns();
 }
 
 async function renderPage(idx: number, gen: number) {
@@ -483,7 +489,69 @@ function removeAnnot(id: string) {
   updateChrome();
 }
 
+async function loadTextRuns() {
+  const pdf = state.pdf;
+  const gen = state.docGen;
+  if (!pdf || state.mode !== 'edit') return;
+  const runs: EditRun[] = [];
+  for (let i = 1; i <= pdf.numPages; i++) {
+    const page = await pdf.getPage(i);
+    const { items } = await page.getTextContent({ disableNormalization: true });
+    if (gen !== state.docGen || state.mode !== 'edit') return;
+    for (const run of textRunsFromItems(items)) runs.push({ ...run, page: i - 1 });
+  }
+  if (gen !== state.docGen || state.mode !== 'edit') return;
+  state.textRuns = runs;
+  drawTextRuns();
+}
+
+function drawTextRuns() {
+  for (const pv of state.pages) pv.svg.querySelectorAll('.text-run').forEach((n) => n.remove());
+  if (state.mode !== 'edit') return;
+  state.textRuns.forEach((run, idx) => {
+    const pv = state.pages[run.page];
+    if (!pv) return;
+    pv.svg.append(svgEl('rect', { ...viewRect(pv.viewport, run.rect), class: 'text-run', 'data-idx': idx, rx: 2 }));
+  });
+}
+
+async function editTextRun(index: number) {
+  const run = state.textRuns[index];
+  if (!run) return;
+  const next = await askText(t('askEdit'), run.str);
+  if (next == null || next === run.str) return;
+  try {
+    await busy(async () => {
+      const image = ops.isWinAnsiEncodable(next) ? undefined : await rasterizeText(next, run.x, run.y, run.size, '#1a1a1a');
+      const result = await ops.replaceText(await flattenedBytes(), {
+        page: run.page,
+        from: run.str,
+        to: next,
+        occurrence: run.occurrence,
+        x: run.x,
+        y: run.y,
+        size: run.size,
+        rect: run.rect,
+        png: image?.png,
+        pngRect: image?.rect,
+      });
+      await commit(result.bytes);
+      toast(result.removed ? t('textReplaced') : t('textCovered'));
+    });
+  } catch (e) {
+    toast(errorMessage(e), 'error');
+  }
+}
+
 async function onPointerDown(e: PointerEvent, page: number) {
+  if (state.mode === 'edit') {
+    if (e.button !== 0) return;
+    const hit = (e.target as Element).closest<SVGElement>('.text-run');
+    if (!hit?.dataset.idx) return;
+    e.preventDefault();
+    void editTextRun(Number(hit.dataset.idx));
+    return;
+  }
   if (state.mode !== 'comment' || state.tool === 'none' || e.button !== 0) return;
   const pv = state.pages[page];
   const vp = pv.viewport;

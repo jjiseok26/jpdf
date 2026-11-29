@@ -430,6 +430,18 @@ body[data-mode='comment']:not([data-tool='none']) .overlay {
   pointer-events: auto;
   cursor: crosshair;
 }
+body[data-mode='edit'] .overlay {
+  pointer-events: auto;
+  cursor: text;
+}
+.text-run {
+  fill: transparent;
+}
+body[data-mode='edit'] .text-run:hover {
+  fill: #7c4dff33;
+  stroke: var(--accent);
+  stroke-width: 1;
+}
 body[data-tool='eraser'] .overlay {
   cursor: not-allowed;
 }
@@ -650,7 +662,7 @@ mark {
   }
 }
 
-/* ------------------------------------------------ themes (light/dark × accent, like UPDF's theme packs) */
+/* ------------------------------------------------ themes (light/dark × accent) */
 :root[data-accent='blue'] {
   --accent: #2563eb;
   --accent-600: #1d4ed8;

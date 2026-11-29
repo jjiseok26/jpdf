@@ -52,7 +52,10 @@ const font = await doc.embedFont(StandardFonts.Helvetica);
 for (const label of ['Desktop page one', 'Desktop page two']) doc.addPage([400, 500]).drawText(label, { x: 40, y: 400, size: 20, font });
 await writeFile(pdfPath, await doc.save());
 
-const proc = spawn(exe, [`--remote-debugging-port=${port}`, pdfPath], { stdio: 'ignore', env: { ...process.env, JPDF_PRINT_PDF_DIR: dir } });
+const proc = spawn(exe, [`--remote-debugging-port=${port}`, pdfPath], {
+  stdio: 'ignore',
+  env: { ...process.env, JPDF_PRINT_PDF_DIR: dir, JPDF_DISABLE_UPDATE: '1' },
+});
 let browser;
 try {
   for (let i = 0; i < 60 && !browser; i++) {

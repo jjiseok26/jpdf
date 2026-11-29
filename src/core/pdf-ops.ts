@@ -4,12 +4,15 @@ import {
   PDFString,
   PDFHexString,
   PDFDict,
+  PDFArray,
+  PDFRawStream,
+  PDFRef,
+  decodePDFRawStream,
   StandardFonts,
   degrees,
   rgb,
   type PDFPage,
   type PDFFont,
-  type PDFRef,
   type RGB,
 } from 'pdf-lib';
 
@@ -647,4 +650,320 @@ export async function sanitize(bytes: Bytes, opts: SanitizeOptions = { metadata:
     }
   }
   return doc.save();
+}
+
+export interface TextEdit {
+  page: number;
+  /** Exact text of one run, as extracted. */
+  from: string;
+  to: string;
+  /** Which matching run on the page, in content-stream order. */
+  occurrence: number;
+  /** Baseline origin and size in PDF user space. Used when the original font cannot draw `to`. */
+  x: number;
+  y: number;
+  size: number;
+  /** Glyph box in PDF user space. Covered when the original operators cannot be found. */
+  rect: Rect;
+  /** Image replacement for text the standard fonts cannot encode. */
+  png?: Bytes;
+  pngRect?: Rect;
+}
+
+/**
+ * Replace one existing text run.
+ * `removed` is false when the run's operators could not be matched (custom encoding);
+ * the new text is then painted over a white rectangle and the old characters can remain searchable.
+ */
+export async function replaceText(bytes: Bytes, edit: TextEdit): Promise<{ bytes: Bytes; removed: boolean }> {
+  const doc = await load(bytes);
+  const page = doc.getPages()[edit.page];
+  if (!page) throw new Error(`Page ${edit.page + 1} does not exist`);
+
+  let removed = false;
+  let reuse = false;
+  let left = edit.occurrence;
+  for (const piece of contentPieces(doc, page)) {
+    const hits = scanShows(piece.text).filter((op) => sameText(op.raw, edit.from));
+    if (left >= hits.length) {
+      left -= hits.length;
+      continue;
+    }
+    const op = hits[left];
+    reuse = op.raw === edit.from && isAsciiText(edit.to) && [...edit.to].every((ch) => edit.from.includes(ch));
+    const replacement = reuse ? `${encodePdfLiteral(edit.to)} Tj` : '() Tj';
+    const next = piece.text.slice(0, op.start) + replacement + piece.text.slice(op.end);
+    doc.context.assign(piece.ref, doc.context.stream(latin1ToBytes(next)));
+    removed = true;
+    break;
+  }
+
+  if (!removed) {
+    const [x1, y1, x2, y2] = edit.rect;
+    page.drawRectangle({ ...rectBox([x1 - 1, y1 - 1, x2 + 1, y2 + 1]), color: rgb(1, 1, 1) });
+  }
+  if (edit.to && !(removed && reuse)) await paintReplacement(doc, page, edit);
+  return { bytes: await doc.save(), removed };
+}
+
+async function paintReplacement(doc: PDFDocument, page: PDFPage, edit: TextEdit) {
+  if (edit.png && edit.pngRect) {
+    const img = await doc.embedPng(edit.png);
+    page.drawImage(img, rectBox(edit.pngRect));
+    return;
+  }
+  if (!isWinAnsiEncodable(edit.to)) throw new Error('Text needs an image fallback for non-Latin characters');
+  const font = await doc.embedFont(StandardFonts.Helvetica);
+  const size = edit.size > 0 ? edit.size : 12;
+  const color = rgb(0.1, 0.1, 0.1);
+  edit.to.split('\n').forEach((line, i) => {
+    if (line) page.drawText(line, { x: edit.x, y: edit.y - i * size * 1.2, size, font, color });
+  });
+}
+
+function contentPieces(doc: PDFDocument, page: PDFPage): { ref: PDFRef; text: string }[] {
+  const pieces: { ref: PDFRef; text: string }[] = [];
+  const push = (ref: PDFRef) => {
+    const obj = doc.context.lookup(ref);
+    if (!(obj instanceof PDFRawStream)) return;
+    pieces.push({ ref, text: latin1(decodePDFRawStream(obj).decode()) });
+  };
+  const entry = page.node.get(PDFName.of('Contents'));
+  const walk = (array: PDFArray) => {
+    for (let i = 0; i < array.size(); i++) {
+      const item = array.get(i);
+      if (item instanceof PDFRef) push(item);
+    }
+  };
+  if (entry instanceof PDFRef) {
+    const obj = doc.context.lookup(entry);
+    if (obj instanceof PDFArray) walk(obj);
+    else push(entry);
+  } else if (entry instanceof PDFArray) walk(entry);
+  return pieces;
+}
+
+function latin1(bytes: Uint8Array): string {
+  let s = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    s += String.fromCharCode(...bytes.subarray(i, Math.min(bytes.length, i + 0x8000)));
+  }
+  return s;
+}
+
+function latin1ToBytes(s: string): Uint8Array {
+  const out = new Uint8Array(s.length);
+  for (let i = 0; i < s.length; i++) out[i] = s.charCodeAt(i) & 255;
+  return out;
+}
+
+function isAsciiText(text: string): boolean {
+  for (const ch of text) {
+    const c = ch.codePointAt(0)!;
+    if (c < 0x20 || c > 0x7e) return false;
+  }
+  return true;
+}
+
+function encodePdfLiteral(text: string): string {
+  let out = '(';
+  for (const ch of text) out += ch === '(' || ch === ')' || ch === '\\' ? `\\${ch}` : ch;
+  return `${out})`;
+}
+
+/** UTF-16BE text, including a leading BOM, or null when the bytes are not that encoding. */
+function utf16Text(raw: string): string | null {
+  let s = raw;
+  if (s.length >= 2 && s.charCodeAt(0) === 0xfe && s.charCodeAt(1) === 0xff) s = s.slice(2);
+  if (s.length < 2 || s.length % 2 !== 0) return null;
+  let zeros = 0;
+  let out = '';
+  for (let i = 0; i < s.length; i += 2) {
+    if (s.charCodeAt(i) === 0) zeros++;
+    out += String.fromCharCode((s.charCodeAt(i) << 8) | s.charCodeAt(i + 1));
+  }
+  return zeros >= s.length / 4 ? out : null;
+}
+
+function sameText(raw: string, from: string): boolean {
+  return raw === from || utf16Text(raw) === from;
+}
+
+interface ShowOp {
+  raw: string;
+  start: number;
+  end: number;
+}
+
+function readLiteral(s: string, i: number): { text: string; end: number } {
+  let text = '';
+  let depth = 1;
+  i++;
+  while (i < s.length && depth > 0) {
+    const c = s[i++];
+    if (c === '\\') {
+      const n = s[i++];
+      if (n === undefined) break;
+      if (n === 'n') text += '\n';
+      else if (n === 'r') text += '\r';
+      else if (n === 't') text += '\t';
+      else if (n === 'b') text += '\b';
+      else if (n === 'f') text += '\f';
+      else if (n === '\n') continue;
+      else if (n === '\r') {
+        if (s[i] === '\n') i++;
+      } else if (n >= '0' && n <= '7') {
+        let oct = n;
+        for (let k = 0; k < 2 && s[i] >= '0' && s[i] <= '7'; k++) oct += s[i++];
+        text += String.fromCharCode(parseInt(oct, 8));
+      } else text += n;
+    } else if (c === '(') {
+      depth++;
+      text += '(';
+    } else if (c === ')') {
+      depth--;
+      if (depth > 0) text += ')';
+    } else text += c;
+  }
+  return { text, end: i };
+}
+
+function readHex(s: string, i: number): { text: string; end: number } {
+  i++;
+  let hex = '';
+  while (i < s.length && s[i] !== '>') {
+    const c = s[i++];
+    if (c !== ' ' && c !== '\n' && c !== '\r' && c !== '\t' && c !== '\f') hex += c;
+  }
+  if (s[i] === '>') i++;
+  if (hex.length % 2) hex += '0';
+  let text = '';
+  for (let k = 0; k < hex.length; k += 2) {
+    const b = parseInt(hex.slice(k, k + 2), 16);
+    text += String.fromCharCode(Number.isNaN(b) ? 0 : b);
+  }
+  return { text, end: i };
+}
+
+function readArray(s: string, i: number): { text: string; end: number } {
+  let text = '';
+  i++;
+  while (i < s.length && s[i] !== ']') {
+    while (i < s.length && /\s/.test(s[i])) i++;
+    if (i >= s.length || s[i] === ']') break;
+    if (s[i] === '(') {
+      const lit = readLiteral(s, i);
+      text += lit.text;
+      i = lit.end;
+    } else if (s[i] === '<' && s[i + 1] !== '<') {
+      const hex = readHex(s, i);
+      text += hex.text;
+      i = hex.end;
+    } else if (s[i] === '<' && s[i + 1] === '<') i = skipDict(s, i);
+    else {
+      i++;
+      while (i < s.length && !/[\s\[\]()<>]/.test(s[i])) i++;
+    }
+  }
+  if (s[i] === ']') i++;
+  return { text, end: i };
+}
+
+function skipDict(s: string, i: number): number {
+  let depth = 0;
+  while (i < s.length) {
+    if (s[i] === '(') {
+      i = readLiteral(s, i).end;
+      continue;
+    }
+    if (s[i] === '<' && s[i + 1] === '<') {
+      depth++;
+      i += 2;
+      continue;
+    }
+    if (s[i] === '>' && s[i + 1] === '>') {
+      depth--;
+      i += 2;
+      if (depth === 0) return i;
+      continue;
+    }
+    if (s[i] === '<') {
+      i = readHex(s, i).end;
+      continue;
+    }
+    i++;
+  }
+  return i;
+}
+
+/** Show-text operators (Tj, TJ, ', "). Operand bytes are latin-1. */
+function scanShows(s: string): ShowOp[] {
+  const ops: ShowOp[] = [];
+  let i = 0;
+  let pending: { raw: string; start: number } | null = null;
+  const skipWs = () => {
+    while (i < s.length) {
+      if (/\s/.test(s[i])) i++;
+      else if (s[i] === '%') while (i < s.length && s[i] !== '\n') i++;
+      else break;
+    }
+  };
+  while (i < s.length) {
+    skipWs();
+    if (i >= s.length) break;
+    const c = s[i];
+    if (c === '(') {
+      const start = i;
+      const lit = readLiteral(s, i);
+      pending = { raw: lit.text, start };
+      i = lit.end;
+      continue;
+    }
+    if (c === '<' && s[i + 1] !== '<') {
+      const start = i;
+      const hex = readHex(s, i);
+      pending = { raw: hex.text, start };
+      i = hex.end;
+      continue;
+    }
+    if (c === '<' && s[i + 1] === '<') {
+      i = skipDict(s, i);
+      pending = null;
+      continue;
+    }
+    if (c === '[') {
+      const start = i;
+      const arr = readArray(s, i);
+      pending = { raw: arr.text, start };
+      i = arr.end;
+      continue;
+    }
+    if (c === '/') {
+      i++;
+      while (i < s.length && !/[\s<>\[\](){}/%]/.test(s[i])) i++;
+      pending = null;
+      continue;
+    }
+    const num = (c >= '0' && c <= '9') || c === '.' || ((c === '+' || c === '-') && /[0-9.]/.test(s[i + 1] ?? ''));
+    if (num) {
+      i++;
+      while (i < s.length && /[0-9.]/.test(s[i])) i++;
+      pending = null;
+      continue;
+    }
+    const startWord = i;
+    if (c === "'" || c === '"') i++;
+    else while (i < s.length && /[A-Za-z*]/.test(s[i])) i++;
+    const word = s.slice(startWord, i);
+    if (pending && (word === 'Tj' || word === 'TJ' || word === "'" || word === '"')) {
+      ops.push({ raw: pending.raw, start: pending.start, end: i });
+    }
+    pending = null;
+    if (word === 'BI') {
+      const mark = s.slice(i).search(/\sEI(\s|$)/);
+      i = mark < 0 ? s.length : i + mark + 3;
+    }
+    if (i === startWord) i++;
+  }
+  return ops;
 }
