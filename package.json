@@ -36,7 +36,8 @@
     "publish": {
       "provider": "github",
       "owner": "jjiseok26",
-      "repo": "jpdf"
+      "repo": "jpdf",
+      "releaseType": "release"
     },
     "files": [
       "dist/**/*",
